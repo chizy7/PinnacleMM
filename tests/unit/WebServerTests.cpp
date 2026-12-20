@@ -1,9 +1,10 @@
-#include "../../core/utils/RateLimiter.h"
 #include "../../visualization/WebServer.h"
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <thread>
 #include <unistd.h>
 
 namespace pinnacle::visualization {
@@ -527,15 +528,17 @@ TEST_F(RestSecurity, RequiresTokenForApiWhenConfigured) {
 
   EXPECT_EQ(request("/api/v1/strategies").result(), http::status::unauthorized);
   EXPECT_EQ(request("/api/risk/state").result(), http::status::unauthorized);
-  EXPECT_EQ(request("/api/v1/strategies?token=wrong").result(),
+  EXPECT_EQ(request("/api/v1/strategies", http::verb::get, "", "Bearer wrong")
+                .result(),
             http::status::unauthorized);
   EXPECT_EQ(
       request("/api/v1/strategies", http::verb::get, "", "Bearer s3cret-toke")
           .result(),
       http::status::unauthorized);
 
+  // The REST API does not take the token from the URL
   EXPECT_EQ(request("/api/v1/strategies?token=s3cret-token").result(),
-            http::status::ok);
+            http::status::unauthorized);
   EXPECT_EQ(
       request("/api/v1/strategies", http::verb::get, "", "Bearer s3cret-token")
           .result(),
@@ -654,36 +657,75 @@ TEST(AccessPolicyTest, TokenComparison) {
   EXPECT_EQ(extractAccessToken("", "/?token=abc123&x=1"), "abc123");
   EXPECT_EQ(extractAccessToken("", "/"), "");
   EXPECT_EQ(extractAccessToken("Basic abc123", "/"), "");
+
+  EXPECT_EQ(extractBearerToken("Bearer abc123"), "abc123");
+  EXPECT_EQ(extractBearerToken("Basic abc123"), "");
+  EXPECT_EQ(extractBearerToken(""), "");
 }
 
 TEST(AccessPolicyTest, FailedTokenAttemptsLockTheClientOut) {
   AccessPolicy locked;
   locked.authToken = "abc123";
-  const std::string client = "198.51.100.77-lockout-test";
-  utils::RateLimiter::getInstance().reset("auth_login", client);
+  const std::string client = "198.51.100.77";
+  TokenAttemptThrottle throttle;
 
   // A correct token is fine, and does not count as a failure
-  EXPECT_EQ(checkAccessToken("abc123", locked, client), TokenCheck::OK);
+  EXPECT_EQ(checkAccessToken("abc123", locked, client, throttle),
+            TokenCheck::OK);
 
-  for (int i = 0; i < 5; ++i) {
-    EXPECT_EQ(checkAccessToken("guess" + std::to_string(i), locked, client),
+  // Neither does a request with no token at all: that is not a guess
+  for (int i = 0; i < 20; ++i) {
+    EXPECT_EQ(checkAccessToken("", locked, client, throttle),
               TokenCheck::INVALID);
   }
 
+  for (int i = 0; i < 5; ++i) {
+    EXPECT_EQ(
+        checkAccessToken("guess" + std::to_string(i), locked, client, throttle),
+        TokenCheck::INVALID);
+  }
+
   // Further guesses are refused without being evaluated, even the right one
-  EXPECT_EQ(checkAccessToken("another", locked, client),
+  EXPECT_EQ(checkAccessToken("another", locked, client, throttle),
             TokenCheck::LOCKED_OUT);
-  EXPECT_EQ(checkAccessToken("abc123", locked, client), TokenCheck::LOCKED_OUT);
+  EXPECT_EQ(checkAccessToken("abc123", locked, client, throttle),
+            TokenCheck::LOCKED_OUT);
 
   // Other clients are unaffected
-  EXPECT_EQ(checkAccessToken("abc123", locked, "198.51.100.78-lockout-test"),
+  EXPECT_EQ(checkAccessToken("abc123", locked, "198.51.100.78", throttle),
             TokenCheck::OK);
 
   // No token configured: nothing to guess, nothing to throttle
   AccessPolicy open;
-  EXPECT_EQ(checkAccessToken("", open, client), TokenCheck::OK);
+  EXPECT_EQ(checkAccessToken("", open, client, throttle), TokenCheck::OK);
+}
 
-  utils::RateLimiter::getInstance().reset("auth_login", client);
+TEST(AccessPolicyTest, AccessReturnsWhenTheLockoutEnds) {
+  AccessPolicy locked;
+  locked.authToken = "abc123";
+  const std::string client = "198.51.100.79";
+
+  // Long failure window, short lockout: the old failures are still inside
+  // the window when the lockout ends, and must not start a second lockout
+  TokenAttemptThrottle throttle(3, std::chrono::minutes(15),
+                                std::chrono::milliseconds(200));
+
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(checkAccessToken("bad", locked, client, throttle),
+              TokenCheck::INVALID);
+  }
+  EXPECT_EQ(checkAccessToken("abc123", locked, client, throttle),
+            TokenCheck::LOCKED_OUT);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(400));
+  EXPECT_EQ(checkAccessToken("abc123", locked, client, throttle),
+            TokenCheck::OK);
+
+  // And a full budget again, not an immediate re-lock on the next mistake
+  EXPECT_EQ(checkAccessToken("bad", locked, client, throttle),
+            TokenCheck::INVALID);
+  EXPECT_EQ(checkAccessToken("abc123", locked, client, throttle),
+            TokenCheck::OK);
 }
 
 TEST_F(RestSecurity, LocksOutClientAfterRepeatedBadTokens) {
@@ -691,25 +733,27 @@ TEST_F(RestSecurity, LocksOutClientAfterRepeatedBadTokens) {
   policy.authToken = "s3cret-token";
   server.setAccessPolicy(policy);
   const std::string client = "198.51.100.90-rest-lockout-test";
-  utils::RateLimiter::getInstance().reset("auth_login", client);
+  TokenAttemptThrottle::instance().reset(client);
 
-  auto attempt = [&](const std::string& target) {
+  auto attempt = [&](const std::string& target, const std::string& token) {
     http::request<http::string_body> req{http::verb::get, target, 11};
+    if (!token.empty()) {
+      req.set(http::field::authorization, "Bearer " + token);
+    }
     return server.handleRequest(std::move(req), client).result();
   };
 
   for (int i = 0; i < 5; ++i) {
-    EXPECT_EQ(attempt("/api/v1/strategies?token=bad"),
-              http::status::unauthorized);
+    EXPECT_EQ(attempt("/api/v1/strategies", "bad"), http::status::unauthorized);
   }
-  EXPECT_EQ(attempt("/api/v1/strategies?token=s3cret-token"),
+  EXPECT_EQ(attempt("/api/v1/strategies", "s3cret-token"),
             http::status::too_many_requests);
 
   // Probes and static files never needed the token and stay reachable
-  EXPECT_EQ(attempt("/api/health"), http::status::ok);
-  EXPECT_EQ(attempt("/"), http::status::ok);
+  EXPECT_EQ(attempt("/api/health", ""), http::status::ok);
+  EXPECT_EQ(attempt("/", ""), http::status::ok);
 
-  utils::RateLimiter::getInstance().reset("auth_login", client);
+  TokenAttemptThrottle::instance().reset(client);
 }
 
 TEST_F(RestSecurity, CrossSiteRequestsCannotTriggerLockout) {
@@ -717,12 +761,15 @@ TEST_F(RestSecurity, CrossSiteRequestsCannotTriggerLockout) {
   policy.authToken = "s3cret-token";
   server.setAccessPolicy(policy);
   const std::string client = "198.51.100.91-cross-site-test";
-  utils::RateLimiter::getInstance().reset("auth_login", client);
+  TokenAttemptThrottle::instance().reset(client);
 
-  auto send = [&](const std::string& target, const std::string& origin,
-                  const std::string& fetchSite) {
+  auto send = [&](const std::string& target, const std::string& token,
+                  const std::string& origin, const std::string& fetchSite) {
     http::request<http::string_body> req{http::verb::get, target, 11};
     req.set(http::field::host, "localhost:8081");
+    if (!token.empty()) {
+      req.set(http::field::authorization, "Bearer " + token);
+    }
     if (!origin.empty()) {
       req.set(http::field::origin, origin);
     }
@@ -735,35 +782,41 @@ TEST_F(RestSecurity, CrossSiteRequestsCannotTriggerLockout) {
   // A page on another site hammering the API with bad tokens through the
   // user's browser: refused outright, never counted as token attempts
   for (int i = 0; i < 20; ++i) {
-    EXPECT_EQ(send("/api/v1/strategies?token=bad", "", "cross-site"),
+    EXPECT_EQ(send("/api/v1/strategies", "bad", "", "cross-site"),
               http::status::forbidden);
-    EXPECT_EQ(
-        send("/api/v1/strategies?token=bad", "https://attacker.example", ""),
-        http::status::forbidden);
+    EXPECT_EQ(send("/api/v1/strategies", "bad", "https://attacker.example", ""),
+              http::status::forbidden);
     // Another local port is a different origin too
-    EXPECT_EQ(send("/api/v1/strategies?token=bad", "", "same-site"),
+    EXPECT_EQ(send("/api/v1/strategies", "bad", "", "same-site"),
               http::status::forbidden);
+
+    // What an <img> or link on a plain-HTTP page produces when the dashboard
+    // is on a LAN address: no Origin, no Sec-Fetch-Site, and the only place
+    // such a page can put a token is the URL. Refused, but not a counted
+    // attempt.
+    EXPECT_EQ(send("/api/v1/strategies?token=bad", "", "", ""),
+              http::status::unauthorized);
   }
 
-  // The user is not locked out: dashboard, direct navigation and scripts
-  // with the right token still work
-  EXPECT_EQ(send("/api/v1/strategies?token=s3cret-token",
-                 "http://localhost:8081", "same-origin"),
+  // The user is not locked out: dashboard, direct requests and scripts with
+  // the right token still work
+  EXPECT_EQ(send("/api/v1/strategies", "s3cret-token", "http://localhost:8081",
+                 "same-origin"),
             http::status::ok);
-  EXPECT_EQ(send("/api/v1/strategies?token=s3cret-token", "", "none"),
+  EXPECT_EQ(send("/api/v1/strategies", "s3cret-token", "", "none"),
             http::status::ok);
-  EXPECT_EQ(send("/api/v1/strategies?token=s3cret-token", "", ""),
+  EXPECT_EQ(send("/api/v1/strategies", "s3cret-token", "", ""),
             http::status::ok);
 
   // Even a correct token is not honoured cross-site
-  EXPECT_EQ(send("/api/v1/strategies?token=s3cret-token", "", "cross-site"),
+  EXPECT_EQ(send("/api/v1/strategies", "s3cret-token", "", "cross-site"),
             http::status::forbidden);
 
   // Probes and the static shell are unaffected (links to the dashboard work)
-  EXPECT_EQ(send("/api/health", "", "cross-site"), http::status::ok);
-  EXPECT_EQ(send("/", "", "cross-site"), http::status::ok);
+  EXPECT_EQ(send("/api/health", "", "", "cross-site"), http::status::ok);
+  EXPECT_EQ(send("/", "", "", "cross-site"), http::status::ok);
 
-  utils::RateLimiter::getInstance().reset("auth_login", client);
+  TokenAttemptThrottle::instance().reset(client);
 }
 
 TEST(AccessPolicyTest, UrlDecoding) {

@@ -208,19 +208,76 @@ bool isTokenValid(const std::string& presented, const AccessPolicy& policy) {
                        presented.size()) == 0;
 }
 
+TokenAttemptThrottle::TokenAttemptThrottle(size_t maxFailures,
+                                           std::chrono::milliseconds window,
+                                           std::chrono::milliseconds lockout)
+    : m_maxFailures(maxFailures), m_window(window), m_lockout(lockout) {}
+
+TokenAttemptThrottle& TokenAttemptThrottle::instance() {
+  static TokenAttemptThrottle throttle;
+  return throttle;
+}
+
+bool TokenAttemptThrottle::isLockedOut(const std::string& client) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  auto it = m_entries.find(client);
+  return it != m_entries.end() && Clock::now() < it->second.lockedUntil;
+}
+
+void TokenAttemptThrottle::recordFailure(const std::string& client) {
+  const auto now = Clock::now();
+  std::lock_guard<std::mutex> lock(m_mutex);
+
+  // Bound memory against a flood of distinct client addresses
+  if (m_entries.size() >= 4096 && m_entries.find(client) == m_entries.end()) {
+    pruneLocked(now);
+  }
+
+  auto& entry = m_entries[client];
+  while (!entry.failures.empty() && now - entry.failures.front() >= m_window) {
+    entry.failures.pop_front();
+  }
+  entry.failures.push_back(now);
+
+  if (entry.failures.size() >= m_maxFailures) {
+    // The lockout replaces the counted failures, so the client has a full
+    // budget again when it ends
+    entry.lockedUntil = now + m_lockout;
+    entry.failures.clear();
+  }
+}
+
+void TokenAttemptThrottle::reset(const std::string& client) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  m_entries.erase(client);
+}
+
+void TokenAttemptThrottle::pruneLocked(Clock::time_point now) {
+  for (auto it = m_entries.begin(); it != m_entries.end();) {
+    auto& entry = it->second;
+    while (!entry.failures.empty() &&
+           now - entry.failures.front() >= m_window) {
+      entry.failures.pop_front();
+    }
+    if (entry.failures.empty() && now >= entry.lockedUntil) {
+      it = m_entries.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
 TokenCheck checkAccessToken(const std::string& presented,
                             const AccessPolicy& policy,
-                            const std::string& clientId) {
+                            const std::string& clientId,
+                            TokenAttemptThrottle& throttle) {
   if (policy.authToken.empty()) {
     return TokenCheck::OK;
   }
 
-  // "auth_login": 5 failures per 15 minutes, then a 5 minute cooldown.
   // Checked before the token is compared, so a locked-out client learns
-  // nothing from further guesses.
-  auto& limiter = utils::RateLimiter::getInstance();
-  if (!clientId.empty() &&
-      !limiter.checkRequest("auth_login", clientId).allowed) {
+  // nothing from further guesses
+  if (!clientId.empty() && throttle.isLockedOut(clientId)) {
     return TokenCheck::LOCKED_OUT;
   }
 
@@ -228,18 +285,27 @@ TokenCheck checkAccessToken(const std::string& presented,
     return TokenCheck::OK;
   }
 
-  if (!clientId.empty()) {
-    limiter.recordRequest("auth_login", clientId);
+  // Only an actual wrong token counts as a guess
+  if (!clientId.empty() && !presented.empty()) {
+    throttle.recordFailure(clientId);
   }
   return TokenCheck::INVALID;
 }
 
-std::string extractAccessToken(const std::string& authorizationHeader,
-                               const std::string& target) {
+std::string extractBearerToken(const std::string& authorizationHeader) {
   const std::string prefix = "bearer ";
   if (authorizationHeader.size() > prefix.size() &&
       toLowerCopy(authorizationHeader.substr(0, prefix.size())) == prefix) {
     return authorizationHeader.substr(prefix.size());
+  }
+  return "";
+}
+
+std::string extractAccessToken(const std::string& authorizationHeader,
+                               const std::string& target) {
+  std::string bearer = extractBearerToken(authorizationHeader);
+  if (!bearer.empty()) {
+    return bearer;
   }
 
   auto queryPos = target.find('?');
@@ -1457,9 +1523,14 @@ RestAPIServer::handleRequest(http::request<http::string_body>&& req,
       res = errorResponse(http::status::forbidden,
                           "Cross-site request not allowed");
     } else if (isApi && !isProbe) {
+      // Header only. A token in the URL is ignored here: any web page can
+      // make a browser request a URL (an <img> is enough, and over plain
+      // HTTP to a LAN address such a request carries neither Origin nor
+      // Sec-Fetch-Site), which would let it spend the user's attempts.
+      // A custom header cannot be added cross-site without a preflight,
+      // which this server does not answer.
       tokenCheck = checkAccessToken(
-          extractAccessToken(std::string(req[http::field::authorization]),
-                             target),
+          extractBearerToken(std::string(req[http::field::authorization])),
           m_policy, clientId);
     }
 

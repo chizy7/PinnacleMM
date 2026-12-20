@@ -1,4 +1,5 @@
 #include "CertificatePinner.h"
+#include <cctype>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <openssl/bio.h>
@@ -112,6 +113,25 @@ bool CertificatePinner::verifyFingerprints(
   return true;
 }
 
+namespace {
+
+// A pin is the base64 encoding of a 32-byte SHA-256 hash: 43 base64
+// characters followed by one '='
+bool isValidPinFormat(const std::string& pin) {
+  if (pin.size() != 44 || pin.back() != '=') {
+    return false;
+  }
+  for (size_t i = 0; i + 1 < pin.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(pin[i]);
+    if (!std::isalnum(c) && c != '+' && c != '/') {
+      return false;
+    }
+  }
+  return true;
+}
+
+} // namespace
+
 bool CertificatePinner::loadPinsFromFile(const std::string& configPath) {
   try {
     std::ifstream file(configPath);
@@ -130,18 +150,52 @@ bool CertificatePinner::loadPinsFromFile(const std::string& configPath) {
       return false;
     }
 
+    // Validate the whole file before applying any of it. A host entry that
+    // cannot be understood is an error, not "no pins for that host": skipping
+    // it would silently drop a protection the operator asked for.
+    struct ParsedHost {
+      std::string hostname;
+      std::vector<std::string> pins;
+      bool enforce;
+    };
+    std::vector<ParsedHost> parsed;
+
     for (const auto& [hostname, pinData] : config["certificate_pins"].items()) {
-      if (!pinData.contains("pins") || !pinData["pins"].is_array()) {
-        spdlog::warn("Invalid pin data for hostname: {}", hostname);
-        continue;
+      if (hostname.empty() || !pinData.is_object() ||
+          !pinData.contains("pins") || !pinData["pins"].is_array() ||
+          pinData["pins"].empty()) {
+        spdlog::error("Invalid pin entry for host '{}' in {}: expected an "
+                      "object with a non-empty \"pins\" array",
+                      hostname, configPath);
+        return false;
+      }
+      if (pinData.contains("enforce") && !pinData["enforce"].is_boolean()) {
+        spdlog::error("Invalid \"enforce\" value for host '{}' in {}", hostname,
+                      configPath);
+        return false;
       }
 
-      bool enforce = pinData.value("enforce", true);
-
+      ParsedHost host{hostname, {}, pinData.value("enforce", true)};
       for (const auto& pin : pinData["pins"]) {
-        if (pin.is_string()) {
-          addPin(hostname, pin.get<std::string>(), enforce);
+        if (!pin.is_string() || !isValidPinFormat(pin.get<std::string>())) {
+          spdlog::error("Invalid pin for host '{}' in {}: each pin must be a "
+                        "base64 SHA-256 hash (44 characters)",
+                        hostname, configPath);
+          return false;
         }
+        host.pins.push_back(pin.get<std::string>());
+      }
+      parsed.push_back(std::move(host));
+    }
+
+    if (config.contains("enabled") && !config["enabled"].is_boolean()) {
+      spdlog::error("Invalid \"enabled\" value in {}", configPath);
+      return false;
+    }
+
+    for (const auto& host : parsed) {
+      for (const auto& pin : host.pins) {
+        addPin(host.hostname, pin, host.enforce);
       }
     }
 

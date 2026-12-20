@@ -120,6 +120,42 @@ protected:
 // SecureConfig
 // ---------------------------------------------------------------------------
 
+TEST_F(SecureConfigTest, ConcurrentSavesNeverPublishAPartialFile) {
+  // Separate instances stand in for separate processes: nothing but the file
+  // system coordinates them. Each save must publish only its own complete
+  // file, and leave no temporary file behind.
+  auto writer = [&](const std::string& value, std::atomic<int>& failures) {
+    SecureConfig config;
+    config.setValue("writer", value);
+    for (int i = 0; i < 3; ++i) {
+      if (!config.saveToFile(path, kPassword)) {
+        ++failures;
+      }
+    }
+  };
+
+  std::atomic<int> failures{0};
+  std::thread a(writer, "first", std::ref(failures));
+  std::thread b(writer, "second", std::ref(failures));
+  a.join();
+  b.join();
+  EXPECT_EQ(failures.load(), 0);
+
+  SecureConfig loaded;
+  ASSERT_TRUE(loaded.loadFromFile(path, kPassword));
+  const std::string value = loaded.getValue("writer").value_or("");
+  EXPECT_TRUE(value == "first" || value == "second") << value;
+
+  size_t entries = 0;
+  for (boost::filesystem::directory_iterator
+           it(boost::filesystem::path(path).parent_path()),
+       end;
+       it != end; ++it) {
+    ++entries;
+  }
+  EXPECT_EQ(entries, 1u) << "temporary files were left next to the store";
+}
+
 TEST_F(SecureConfigTest, RoundTripsThroughAuthenticatedFormat) {
   SecureConfig config;
   ApiCredentials credentials(config);
@@ -496,19 +532,20 @@ TEST(RateLimiterTest, RemainingDoesNotUnderflowWhenNotEnforced) {
 }
 
 TEST(RateLimiterTest, CooldownBlocksUntilItExpires) {
+  // Wide margins: a loaded CI runner can oversleep by a long way
   SlidingWindowRateLimiter limiter(RateLimitConfig(
-      1, std::chrono::milliseconds(20), std::chrono::milliseconds(60)));
+      1, std::chrono::milliseconds(20), std::chrono::milliseconds(2000)));
 
   EXPECT_TRUE(limiter.checkAndRecord("a").allowed);
   EXPECT_FALSE(limiter.checkAndRecord("a").allowed);
 
   // Window has passed but the cooldown has not
-  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
   auto during = limiter.checkAndRecord("a");
   EXPECT_FALSE(during.allowed);
   EXPECT_EQ(during.reason, "In cooldown period");
 
-  std::this_thread::sleep_for(std::chrono::milliseconds(80));
+  std::this_thread::sleep_for(std::chrono::milliseconds(2100));
   EXPECT_TRUE(limiter.checkAndRecord("a").allowed);
 }
 

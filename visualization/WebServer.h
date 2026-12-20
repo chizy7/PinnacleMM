@@ -11,6 +11,7 @@
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 #include <boost/beast/websocket.hpp>
+#include <chrono>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -20,6 +21,7 @@
 #include <shared_mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -186,15 +188,56 @@ bool isTokenValid(const std::string& presented, const AccessPolicy& policy);
 // Outcome of presenting a token
 enum class TokenCheck { OK, INVALID, LOCKED_OUT };
 
-// Validates a presented token and throttles guessing: failed attempts are
-// counted per client, and a client with too many recent failures is locked
-// out (even with the right token) until the cooldown ends. clientId is
-// normally the remote address; empty disables the throttle.
-TokenCheck checkAccessToken(const std::string& presented,
-                            const AccessPolicy& policy,
-                            const std::string& clientId);
+// Counts wrong tokens per client. After maxFailures within `window` the
+// client is locked out for `lockout`; when the lockout ends it starts again
+// with a clean count, so access comes back after exactly one lockout period.
+class TokenAttemptThrottle {
+public:
+  using Clock = std::chrono::steady_clock;
 
-// Token from "Authorization: Bearer <t>" or the "token" query parameter
+  explicit TokenAttemptThrottle(
+      size_t maxFailures = 5,
+      std::chrono::milliseconds window = std::chrono::minutes(15),
+      std::chrono::milliseconds lockout = std::chrono::minutes(5));
+
+  bool isLockedOut(const std::string& client);
+  void recordFailure(const std::string& client);
+  void reset(const std::string& client);
+
+  // Shared by the REST API and the WebSocket server
+  static TokenAttemptThrottle& instance();
+
+private:
+  struct Entry {
+    std::deque<Clock::time_point> failures;
+    Clock::time_point lockedUntil{};
+  };
+
+  void pruneLocked(Clock::time_point now);
+
+  const size_t m_maxFailures;
+  const std::chrono::milliseconds m_window;
+  const std::chrono::milliseconds m_lockout;
+  std::mutex m_mutex;
+  std::unordered_map<std::string, Entry> m_entries;
+};
+
+// Validates a presented token and throttles guessing (see
+// TokenAttemptThrottle). A locked-out client is refused even with the right
+// token. An empty token is refused without being counted: it is not a guess.
+// clientId is normally the remote address; empty disables the throttle.
+TokenCheck checkAccessToken(
+    const std::string& presented, const AccessPolicy& policy,
+    const std::string& clientId,
+    TokenAttemptThrottle& throttle = TokenAttemptThrottle::instance());
+
+// Token from an "Authorization: Bearer <t>" header, or empty
+std::string extractBearerToken(const std::string& authorizationHeader);
+
+// Token from "Authorization: Bearer <t>" or the "token" query parameter.
+// Used for the WebSocket upgrade, where browsers cannot set headers. The
+// REST API uses extractBearerToken only: a URL is something any web page can
+// make a browser request, a custom header is not.
 std::string extractAccessToken(const std::string& authorizationHeader,
                                const std::string& target);
 

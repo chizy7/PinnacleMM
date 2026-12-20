@@ -17,7 +17,7 @@ Pins are read from `config/certificate_pins.json`, next to `secure_config.json`:
 
 - File absent: connections rely on chain and hostname verification. This is logged at startup.
 - File present and valid: pins are enforced for the hosts listed in it.
-- File present but unreadable or malformed: the market data feed is **not** created. A protection you asked for is never silently dropped.
+- File present but unreadable or malformed (including a single host entry without a valid `pins` list): the market data feed is **not** created. A protection you asked for is never silently dropped.
 
 `config/certificate_pins.json` is excluded from Docker build contexts. Pins are not secret, but they are deployment specific.
 

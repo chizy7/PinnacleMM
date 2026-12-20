@@ -45,11 +45,11 @@ set(Boost_USE_MULTITHREADED ON)
 set(Boost_USE_STATIC_RUNTIME OFF)
 
 # First try the modern CONFIG mode
-find_package(Boost 1.72 QUIET CONFIG COMPONENTS system filesystem
+find_package(Boost 1.73 QUIET CONFIG COMPONENTS system filesystem
                                                 program_options)
 if(NOT Boost_FOUND)
   # Fallback to legacy FindBoost module
-  find_package(Boost 1.72 REQUIRED COMPONENTS system filesystem program_options)
+  find_package(Boost 1.73 REQUIRED COMPONENTS system filesystem program_options)
 endif()
 
 # Create modern targets if they don't exist (for legacy FindBoost)

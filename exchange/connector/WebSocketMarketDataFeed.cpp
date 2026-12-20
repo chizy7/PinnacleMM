@@ -362,8 +362,13 @@ void WebSocketMarketDataFeed::connectWebSocket() {
 
 void WebSocketMarketDataFeed::verifyPinnedCertificates(const std::string& host,
                                                        SSL* ssl) {
-  if (!m_certificatePinner || !m_certificatePinner->isEnabled() ||
-      !m_certificatePinner->hasPins(host)) {
+  // Local copy: keeps the pinner alive for this call if pins are reloaded
+  std::shared_ptr<utils::CertificatePinner> pinner;
+  {
+    std::lock_guard<std::mutex> lock(m_pinnerMutex);
+    pinner = m_certificatePinner;
+  }
+  if (!pinner || !pinner->isEnabled() || !pinner->hasPins(host)) {
     return;
   }
 
@@ -381,7 +386,7 @@ void WebSocketMarketDataFeed::verifyPinnedCertificates(const std::string& host,
     }
   }
 
-  if (!m_certificatePinner->verifyChain(host, chain)) {
+  if (!pinner->verifyChain(host, chain)) {
     throw std::runtime_error("Certificate pin verification failed for " + host);
   }
   spdlog::info("Certificate pin verified for {}", host);
@@ -397,6 +402,7 @@ bool WebSocketMarketDataFeed::loadCertificatePins(const std::string& path) {
   if (!pinner->loadPinsFromFile(path)) {
     return false;
   }
+  std::lock_guard<std::mutex> lock(m_pinnerMutex);
   m_certificatePinner = pinner;
   return true;
 }

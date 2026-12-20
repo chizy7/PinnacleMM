@@ -7,6 +7,7 @@
 #include <openssl/bio.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
+#include <openssl/rsa.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <sys/socket.h>
@@ -25,7 +26,17 @@ protected:
   // Self-signed certificate with a fresh key, for tests that must not depend
   // on the network
   static X509* makeCertificate() {
-    EVP_PKEY* key = EVP_RSA_gen(2048);
+    // EVP_PKEY_CTX key generation: also available before OpenSSL 3.0
+    EVP_PKEY* key = nullptr;
+    EVP_PKEY_CTX* keyCtx = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
+    if (keyCtx) {
+      if (EVP_PKEY_keygen_init(keyCtx) <= 0 ||
+          EVP_PKEY_CTX_set_rsa_keygen_bits(keyCtx, 2048) <= 0 ||
+          EVP_PKEY_keygen(keyCtx, &key) <= 0) {
+        key = nullptr;
+      }
+      EVP_PKEY_CTX_free(keyCtx);
+    }
     if (!key) {
       return nullptr;
     }
@@ -265,6 +276,44 @@ TEST_F(CertificatePinnerTest, PinsRoundTripThroughConfigFile) {
   CertificatePinner invalid;
   EXPECT_FALSE(invalid.loadPinsFromFile(path));
   EXPECT_FALSE(invalid.loadPinsFromFile(path + ".missing"));
+
+  // A host entry that cannot be understood fails the whole load instead of
+  // being skipped (which would leave that host unpinned without warning)
+  const std::string good = "\"" + fingerprint + "\"";
+  const std::vector<std::string> malformed = {
+      R"({"certificate_pins":{"pin.test.invalid":{"pins":"bad"}}})",
+      R"({"certificate_pins":{"pin.test.invalid":{"pins":[]}}})",
+      R"({"certificate_pins":{"pin.test.invalid":{"pins":[42]}}})",
+      R"({"certificate_pins":{"pin.test.invalid":{"pins":["not-a-hash"]}}})",
+      R"({"certificate_pins":{"pin.test.invalid":"bad"}})",
+      R"({"certificate_pins":{"pin.test.invalid":{"pins":[)" + good +
+          R"(],"enforce":"yes"}}})",
+      R"({"enabled":"no","certificate_pins":{"pin.test.invalid":{"pins":[)" +
+          good + R"(]}}})",
+      // One good host does not excuse a bad one
+      R"({"certificate_pins":{"a.test.invalid":{"pins":[)" + good +
+          R"(]},"b.test.invalid":{"pins":"bad"}}})",
+  };
+  for (const auto& content : malformed) {
+    {
+      std::ofstream out(path, std::ios::trunc);
+      out << content;
+    }
+    CertificatePinner strict;
+    EXPECT_FALSE(strict.loadPinsFromFile(path)) << content;
+    EXPECT_FALSE(strict.hasPins("a.test.invalid")) << content;
+  }
+
+  // Deliberately switched off, or report-only, is still a valid file
+  {
+    std::ofstream out(path, std::ios::trunc);
+    out << R"({"enabled":false,"certificate_pins":{"pin.test.invalid":{"pins":[)"
+        << good << R"(],"enforce":false}}})";
+  }
+  CertificatePinner disabled;
+  EXPECT_TRUE(disabled.loadPinsFromFile(path));
+  EXPECT_FALSE(disabled.isEnabled());
+  EXPECT_TRUE(disabled.hasPins("pin.test.invalid"));
 
   std::remove(path.c_str());
   X509_free(cert);

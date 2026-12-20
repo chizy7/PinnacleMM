@@ -137,7 +137,10 @@ private:
 
   std::unique_ptr<websocket_stream> m_websocket;
   context_ptr m_ssl_context;
+  // Guarded by m_pinnerMutex: a connection attempt from an earlier start()
+  // can still be running when pins are reloaded
   std::shared_ptr<utils::CertificatePinner> m_certificatePinner;
+  std::mutex m_pinnerMutex;
 
   // Connection state
   std::atomic<bool> m_isRunning{false};

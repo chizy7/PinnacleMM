@@ -3,6 +3,7 @@
 
 #include <boost/filesystem.hpp>
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -293,15 +294,15 @@ std::string decryptLegacyCbc(const Bytes& data, const Bytes& key) {
 // and is readable by the owner only: write a 0600 temp file in the same
 // directory, flush it to disk, then rename over the target.
 bool writeFileAtomic(const std::string& filename, const std::string& content) {
-  const std::string tmpName = filename + ".tmp";
-
 #ifndef _WIN32
-  // Remove any leftover temp file first so O_EXCL cannot be pointed at a
-  // pre-created file or symlink.
-  ::unlink(tmpName.c_str());
-  int fd = ::open(tmpName.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+  // A temp file of its own for every save (created exclusively, mode 0600).
+  // With one shared name, two processes saving at the same time could
+  // rename each other's half-written file over the store.
+  std::string tmpName = filename + ".XXXXXX.tmp";
+  int fd = ::mkstemps(tmpName.data(), 4);
   if (fd < 0) {
-    spdlog::error("Failed to create {}: {}", tmpName, std::strerror(errno));
+    spdlog::error("Failed to create a temporary file next to {}: {}", filename,
+                  std::strerror(errno));
     return false;
   }
 
@@ -328,6 +329,7 @@ bool writeFileAtomic(const std::string& filename, const std::string& content) {
   }
   return true;
 #else
+  const std::string tmpName = filename + ".tmp";
   {
     std::ofstream file(tmpName, std::ios::binary | std::ios::trunc);
     if (!file.is_open()) {

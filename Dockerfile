@@ -118,6 +118,8 @@ WORKDIR /app
 # Copy executable and config files from builder
 COPY --from=builder /app/build/pinnaclemm /app/
 COPY --from=builder /app/config/ /app/config/
+# Dashboard assets, served by the REST API port from ./visualization/static
+COPY --from=builder /app/visualization/static/ /app/visualization/static/
 
 # Create logs and data directories
 RUN mkdir -p /app/logs /app/data /app/data/backups
