@@ -8,23 +8,8 @@ visualization/WebServer.cpp
 {
   "schema_version": "authorship/3.0.0",
   "autter_version": "3.16.0",
-  "base_commit_sha": "8833d03325aaf805755c787eeefcb6192d334647",
-  "branch": "fix/security-hardening",
-  "prompts": {
-    "s_f6849f7d1a3a4a": {
-      "agent_id": {
-        "tool": "claude",
-        "id": "cca83f1f-9be6-4fbd-a849-932ab9b0dc9a",
-        "model": "claude-fable-5-2"
-      },
-      "human_author": "Chizy <chizy7@gmail.com>",
-      "messages_url": "cas:ece69713ecdcc190825e374bd2e548d529913f2be3e3a56125b77455b7883ddb",
-      "total_additions": 93,
-      "total_deletions": 7,
-      "accepted_lines": 93,
-      "overriden_lines": 0
-    }
-  },
+  "base_commit_sha": "25200999b1f3380acfec74b595282497237673c0",
+  "prompts": {},
   "sessions": {
     "s_f6849f7d1a3a4a": {
       "agent_id": {
@@ -62,5 +47,5 @@ visualization/WebServer.cpp
       }
     }
   },
-  "integrity": {"v":1,"commit":"8833d03325aaf805755c787eeefcb6192d334647","tree":"441d8a46e237cfc641f609e8a2b2e39e81a043c6","files":{"docs/security/credentials.md":"abb1dadda50576e90f5e1008d269efeacb944cb3","tests/unit/WebServerTests.cpp":"cf4fd8fbec15bfeaef0546209d1f53463ef6fd62","visualization/WebServer.cpp":"71cad6fce0edd278c8a7f55da299a5aa2d1d51d2"},"digest":"a89398df940ac03a82e051a5881a4e4bf96243d7ccd4fc8054fa76474c326228"}
+  "integrity": {"v":1,"commit":"25200999b1f3380acfec74b595282497237673c0","tree":"441d8a46e237cfc641f609e8a2b2e39e81a043c6","files":{"docs/security/credentials.md":"abb1dadda50576e90f5e1008d269efeacb944cb3","tests/unit/WebServerTests.cpp":"cf4fd8fbec15bfeaef0546209d1f53463ef6fd62","visualization/WebServer.cpp":"71cad6fce0edd278c8a7f55da299a5aa2d1d51d2"},"digest":"6c8ab0a6904a2be7dca644afc597045a7284f83eab8fb21aea88e4acbe646c78"}
 }
