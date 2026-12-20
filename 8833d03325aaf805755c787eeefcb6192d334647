@@ -1,0 +1,66 @@
+docs/security/credentials.md
+  s_f6849f7d1a3a4a::t_8213294656a874 226
+tests/unit/WebServerTests.cpp
+  s_f6849f7d1a3a4a::t_8213294656a874 715-768
+visualization/WebServer.cpp
+  s_f6849f7d1a3a4a::t_8213294656a874 65-66,70-75,570-571,618,1266,1436-1442,1444-1459,1466-1468
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "8833d03325aaf805755c787eeefcb6192d334647",
+  "branch": "fix/security-hardening",
+  "prompts": {
+    "s_f6849f7d1a3a4a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cca83f1f-9be6-4fbd-a849-932ab9b0dc9a",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:ece69713ecdcc190825e374bd2e548d529913f2be3e3a56125b77455b7883ddb",
+      "total_additions": 93,
+      "total_deletions": 7,
+      "accepted_lines": 93,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_f6849f7d1a3a4a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cca83f1f-9be6-4fbd-a849-932ab9b0dc9a",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:ece69713ecdcc190825e374bd2e548d529913f2be3e3a56125b77455b7883ddb",
+      "stats": {
+        "total_additions": 93,
+        "total_deletions": 7,
+        "accepted_lines": 93,
+        "overriden_lines": 0,
+        "files": {
+          "docs/security/credentials.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "tests/unit/WebServerTests.cpp": {
+            "total_additions": 54,
+            "total_deletions": 0,
+            "accepted_lines": 54,
+            "overriden_lines": 0
+          },
+          "visualization/WebServer.cpp": {
+            "total_additions": 38,
+            "total_deletions": 6,
+            "accepted_lines": 38,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"8833d03325aaf805755c787eeefcb6192d334647","tree":"441d8a46e237cfc641f609e8a2b2e39e81a043c6","files":{"docs/security/credentials.md":"abb1dadda50576e90f5e1008d269efeacb944cb3","tests/unit/WebServerTests.cpp":"cf4fd8fbec15bfeaef0546209d1f53463ef6fd62","visualization/WebServer.cpp":"71cad6fce0edd278c8a7f55da299a5aa2d1d51d2"},"digest":"a89398df940ac03a82e051a5881a4e4bf96243d7ccd4fc8054fa76474c326228"}
+}
