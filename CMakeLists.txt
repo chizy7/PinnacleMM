@@ -18,10 +18,19 @@ endif()
 option(ENABLE_SANITIZERS "Enable Address Sanitizer for development and testing"
        OFF)
 
+# Tune for the CPU of the build machine. Right for a binary that runs where it
+# was built (local builds, benchmarks); wrong for anything that is distributed,
+# such as the Docker image: the binary then dies with an illegal instruction on
+# a CPU that lacks what the build machine had.
+option(PINNACLE_NATIVE_ARCH
+       "Optimize for the build machine's CPU (binary is not portable)" ON)
+
 # Set compiler flags
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  set(CMAKE_CXX_FLAGS
-      "${CMAKE_CXX_FLAGS} -Wall -Wextra -Wpedantic -march=native")
+  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Wpedantic")
+  if(PINNACLE_NATIVE_ARCH)
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -march=native")
+  endif()
   set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3 -DNDEBUG")
   set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -g -O0 -DDEBUG")
 
