@@ -1,0 +1,60 @@
+CMakeLists.txt
+  s_f6849f7d1a3a4a::t_019a6568cc7cf8 21-22,25-27,30-33
+  s_f6849f7d1a3a4a::t_0812b4538a8afe 23-24
+Dockerfile
+  s_f6849f7d1a3a4a::t_0812b4538a8afe 76-78
+  s_f6849f7d1a3a4a::t_019a6568cc7cf8 91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "970190420886923cd5c375deedee69b4b60d006f",
+  "branch": "fix/portable-docker-build",
+  "prompts": {
+    "s_f6849f7d1a3a4a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cca83f1f-9be6-4fbd-a849-932ab9b0dc9a",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:fdb7c0991998421a20ea941dbf6e13b3af04dca1cdfd6cc6ffba50d8e89ecea3",
+      "total_additions": 17,
+      "total_deletions": 4,
+      "accepted_lines": 15,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_f6849f7d1a3a4a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cca83f1f-9be6-4fbd-a849-932ab9b0dc9a",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:fdb7c0991998421a20ea941dbf6e13b3af04dca1cdfd6cc6ffba50d8e89ecea3",
+      "stats": {
+        "total_additions": 17,
+        "total_deletions": 4,
+        "accepted_lines": 15,
+        "overriden_lines": 0,
+        "files": {
+          "CMakeLists.txt": {
+            "total_additions": 13,
+            "total_deletions": 4,
+            "accepted_lines": 11,
+            "overriden_lines": 0
+          },
+          "Dockerfile": {
+            "total_additions": 4,
+            "total_deletions": 0,
+            "accepted_lines": 4,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"970190420886923cd5c375deedee69b4b60d006f","tree":"6da3180346e5cc437b0254ab5b692f61c5b1c765","files":{"CMakeLists.txt":"243a203e8a63aba67ef5c8add78ee88976d57204","Dockerfile":"06eb273e954fee5e121a99cb01371df4b4d2961f"},"digest":"d9ebc21b71c0c88532d7ec624ba2a42fc428b488b548d40661a895f319e569cc"}
+}
