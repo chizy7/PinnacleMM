@@ -223,7 +223,8 @@ The dashboard servers (`--enable-visualization`) expose positions, P&L and risk 
 
 - They listen on `127.0.0.1` by default. `--viz-bind 0.0.0.0` exposes them to the network.
 - Set the `PINNACLE_VIZ_TOKEN` environment variable to require a token for the API and the WebSocket (`Authorization: Bearer <token>`, or `?token=<token>`; open the dashboard as `http://host:8081/?token=<token>`). Health and readiness probes and the static dashboard files stay open. A warning is logged when listening on a non-loopback address without a token.
-- Browser access is limited to the dashboard itself: the WebSocket checks the `Origin` header and both servers check the `Host` header, which blocks other websites (and DNS rebinding) from reading the data through your browser. Use `--viz-allowed-origins` to allow a reverse-proxy hostname, or `null` for a dashboard opened from `file://`.
+- Five failed token attempts from one client address within 15 minutes lock that address out for 5 minutes (HTTP 429), including for the correct token.
+- Browser access is limited to the dashboard itself: the WebSocket only accepts the `Origin` `http://<host>:<viz-api-port>`, and both servers check the `Host` header. Other websites, DNS rebinding pages and pages served from other local ports cannot read the data through your browser. Use `--viz-allowed-origins` to allow a reverse-proxy hostname, or `null` for a dashboard opened from `file://`.
 - In a container the loopback default is not reachable through published ports or Kubernetes probes; pass `--viz-bind 0.0.0.0` there and set `PINNACLE_VIZ_TOKEN`.
 - Traffic is plain HTTP/WS. Put a TLS-terminating reverse proxy in front before exposing it beyond a trusted network; the token is otherwise sent in the clear.
 

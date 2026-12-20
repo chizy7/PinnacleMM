@@ -148,6 +148,12 @@ struct AccessPolicy {
   // servers to the network; set authToken when doing that.
   std::string bindAddress{"127.0.0.1"};
 
+  // Port the dashboard page is served from (the REST API port). A browser
+  // origin is accepted without being listed below only if it is
+  // http://<this host>:<dashboardPort>; pages served from any other local
+  // port are treated as foreign.
+  int dashboardPort{8081};
+
   // Extra browser origins allowed to open the WebSocket, and whose hosts are
   // accepted in the Host header, e.g. "https://dash.example.com". "null"
   // allows pages opened from file://.
@@ -176,6 +182,17 @@ bool isOriginAllowed(const std::string& origin, const std::string& hostHeader,
 // Constant-time comparison of a presented token against the configured one.
 // Always true when no token is configured.
 bool isTokenValid(const std::string& presented, const AccessPolicy& policy);
+
+// Outcome of presenting a token
+enum class TokenCheck { OK, INVALID, LOCKED_OUT };
+
+// Validates a presented token and throttles guessing: failed attempts are
+// counted per client, and a client with too many recent failures is locked
+// out (even with the right token) until the cooldown ends. clientId is
+// normally the remote address; empty disables the throttle.
+TokenCheck checkAccessToken(const std::string& presented,
+                            const AccessPolicy& policy,
+                            const std::string& clientId);
 
 // Token from "Authorization: Bearer <t>" or the "token" query parameter
 std::string extractAccessToken(const std::string& authorizationHeader,
@@ -292,9 +309,11 @@ public:
   void start();
   void stop();
 
-  // Applies the access policy (Host header, method, token), then routes
+  // Applies the access policy (Host header, method, token), then routes.
+  // clientId (the remote address) keys the failed-token throttle.
   http::response<http::string_body>
-  handleRequest(http::request<http::string_body>&& req);
+  handleRequest(http::request<http::string_body>&& req,
+                const std::string& clientId = "");
 
   // Access policy and static root can also be set without binding a socket
   void setAccessPolicy(const AccessPolicy& policy) { m_policy = policy; }

@@ -141,14 +141,49 @@ bool isOriginAllowed(const std::string& origin, const std::string& hostHeader,
     return false;
   }
 
-  // Same host as the one the request was addressed to (the dashboard is
-  // served from the REST port and connects to the WebSocket port). The Host
-  // header must itself be acceptable, otherwise a rebinding page would match.
+  // Otherwise only the dashboard's own origin is accepted: plain http, the
+  // host this request was addressed to, and the port the dashboard is served
+  // from. Matching on host alone would let any other page served from this
+  // machine (a dev server, another local tool) read the stream. The Host
+  // header must itself be acceptable, or a DNS rebinding page would match.
+  const std::string schemePrefix = "http://";
+  if (normalized.compare(0, schemePrefix.size(), schemePrefix) != 0) {
+    return false;
+  }
+
   const std::string originHost = extractHostName(normalized);
   const std::string requestHost = extractHostName(hostHeader);
   if (originHost.empty() || !isHostHeaderAllowed(hostHeader, policy)) {
     return false;
   }
+
+  // Port: explicit, or 80 for http
+  int originPort = 80;
+  {
+    std::string authority = normalized.substr(schemePrefix.size());
+    auto slash = authority.find('/');
+    if (slash != std::string::npos) {
+      authority = authority.substr(0, slash);
+    }
+    auto colon = authority.rfind(':');
+    auto bracket = authority.rfind(']');
+    if (colon != std::string::npos &&
+        (bracket == std::string::npos || colon > bracket)) {
+      const std::string portText = authority.substr(colon + 1);
+      int parsed = 0;
+      auto result = std::from_chars(portText.data(),
+                                    portText.data() + portText.size(), parsed);
+      if (result.ec != std::errc() ||
+          result.ptr != portText.data() + portText.size()) {
+        return false;
+      }
+      originPort = parsed;
+    }
+  }
+  if (originPort != policy.dashboardPort) {
+    return false;
+  }
+
   if (isLoopbackName(originHost) && isLoopbackName(requestHost)) {
     return true;
   }
@@ -164,6 +199,32 @@ bool isTokenValid(const std::string& presented, const AccessPolicy& policy) {
   }
   return CRYPTO_memcmp(presented.data(), policy.authToken.data(),
                        presented.size()) == 0;
+}
+
+TokenCheck checkAccessToken(const std::string& presented,
+                            const AccessPolicy& policy,
+                            const std::string& clientId) {
+  if (policy.authToken.empty()) {
+    return TokenCheck::OK;
+  }
+
+  // "auth_login": 5 failures per 15 minutes, then a 5 minute cooldown.
+  // Checked before the token is compared, so a locked-out client learns
+  // nothing from further guesses.
+  auto& limiter = utils::RateLimiter::getInstance();
+  if (!clientId.empty() &&
+      !limiter.checkRequest("auth_login", clientId).allowed) {
+    return TokenCheck::LOCKED_OUT;
+  }
+
+  if (isTokenValid(presented, policy)) {
+    return TokenCheck::OK;
+  }
+
+  if (!clientId.empty()) {
+    limiter.recordRequest("auth_login", clientId);
+  }
+  return TokenCheck::INVALID;
 }
 
 std::string extractAccessToken(const std::string& authorizationHeader,
@@ -542,18 +603,28 @@ void WebSocketSession::onUpgradeRequest(beast::error_code ec) {
     return;
   }
 
-  if (!isTokenValid(
-          extractAccessToken(
-              std::string(m_upgradeReq[http::field::authorization]), target),
-          policy)) {
-    rejectUpgrade(http::status::unauthorized, "Missing or invalid token");
+  // Connection rate limit first, so every attempt (including ones with a
+  // bad token) is counted
+  const std::string client = clientAddress(beast::get_lowest_layer(m_ws));
+  auto limit = utils::RateLimiter::getInstance().checkAndRecord(
+      "websocket_connections", client);
+  if (!limit.allowed) {
+    rejectUpgrade(http::status::too_many_requests, "Too many connections");
     return;
   }
 
-  auto limit = utils::RateLimiter::getInstance().checkAndRecord(
-      "websocket_connections", clientAddress(beast::get_lowest_layer(m_ws)));
-  if (!limit.allowed) {
-    rejectUpgrade(http::status::too_many_requests, "Too many connections");
+  switch (checkAccessToken(
+      extractAccessToken(std::string(m_upgradeReq[http::field::authorization]),
+                         target),
+      policy, client)) {
+  case TokenCheck::OK:
+    break;
+  case TokenCheck::LOCKED_OUT:
+    rejectUpgrade(http::status::too_many_requests,
+                  "Too many failed token attempts");
+    return;
+  case TokenCheck::INVALID:
+    rejectUpgrade(http::status::unauthorized, "Missing or invalid token");
     return;
   }
 
@@ -1202,7 +1273,8 @@ void HttpSession::onRead(beast::error_code ec, std::size_t bytes_transferred) {
 
   // Process the request
   bool keepAlive = m_req.keep_alive();
-  auto response = m_server->handleRequest(std::move(m_req));
+  auto response =
+      m_server->handleRequest(std::move(m_req), clientAddress(m_stream));
   response.keep_alive(keepAlive);
   response.prepare_payload();
   sendResponse(std::move(response));
@@ -1331,7 +1403,8 @@ RestAPIServer::errorResponse(http::status status, const std::string& message) {
 }
 
 http::response<http::string_body>
-RestAPIServer::handleRequest(http::request<http::string_body>&& req) {
+RestAPIServer::handleRequest(http::request<http::string_body>&& req,
+                             const std::string& clientId) {
   const auto target = std::string(req.target());
   const auto path = extractPath(target);
 
@@ -1352,10 +1425,18 @@ RestAPIServer::handleRequest(http::request<http::string_body>&& req) {
     // returns trading data needs the token when one is configured
     const bool isProbe = path == "/api/health" || path == "/api/ready";
     const bool isApi = path.starts_with("/api/");
-    if (isApi && !isProbe &&
-        !isTokenValid(extractAccessToken(
-                          std::string(req[http::field::authorization]), target),
-                      m_policy)) {
+    TokenCheck tokenCheck = TokenCheck::OK;
+    if (isApi && !isProbe) {
+      tokenCheck = checkAccessToken(
+          extractAccessToken(std::string(req[http::field::authorization]),
+                             target),
+          m_policy, clientId);
+    }
+
+    if (tokenCheck == TokenCheck::LOCKED_OUT) {
+      res = errorResponse(http::status::too_many_requests,
+                          "Too many failed token attempts");
+    } else if (tokenCheck == TokenCheck::INVALID) {
       res =
           errorResponse(http::status::unauthorized, "Missing or invalid token");
       res.set(http::field::www_authenticate, "Bearer");
@@ -1866,6 +1947,7 @@ bool VisualizationServer::initialize() {
     policy.bindAddress = m_config.bindAddress;
     policy.allowedOrigins = m_config.allowedOrigins;
     policy.authToken = m_config.authToken;
+    policy.dashboardPort = m_config.restApiPort;
 
     boost::system::error_code addressEc;
     auto bindAddress = net::ip::make_address(policy.bindAddress, addressEc);
