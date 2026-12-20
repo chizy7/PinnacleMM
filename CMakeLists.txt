@@ -276,7 +276,13 @@ target_link_libraries(
 # Compile definitions for real WebSocket implementation
 # target_compile_definitions(exchange PRIVATE USE_WEBSOCKET_STUB )
 
-# Add TBB linking if enabled
+# Add TBB linking if enabled core's order router creates exchange connectors,
+# and exchange uses core, so the two static libraries depend on each other.
+# Declare it: otherwise a target that links core alone fails whenever the linker
+# happens to pull in the order router (it does with GCC 15's libstdc++ and
+# GoogleTest).
+target_link_libraries(core PUBLIC exchange)
+
 if(USE_TBB)
   target_link_libraries(core PUBLIC ${TBB_LIBRARIES})
 endif()

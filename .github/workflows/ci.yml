@@ -42,6 +42,11 @@ jobs:
     - name: Run Unit Tests
       env:
         JOURNAL_PATH: /tmp/journals
+        # The packaged GoogleTest library is not built with AddressSanitizer,
+        # so std::vector objects passed between it and the instrumented test
+        # code trip a false container-overflow report. Every other check
+        # stays on.
+        ASAN_OPTIONS: detect_container_overflow=0
       run: |
         cd build
         ./orderbook_tests
