@@ -1,290 +1,149 @@
-# Certificate Pinning Guide
+# TLS Verification and Certificate Pinning
 
 ## Overview
 
-Certificate pinning enhances security by validating that the server's SSL/TLS certificate matches a known "pin" (the SHA256 hash of the certificate's public key). This prevents man-in-the-middle (MITM) attacks, even if an attacker has a valid certificate from a compromised Certificate Authority.
+Live market data connections are protected in two layers:
+
+1. **Certificate chain and hostname verification (always on).** The exchange's certificate must chain to a CA in the system trust store *and* be issued for the host being connected to. TLS 1.2 or newer is required, and only `wss://` endpoints are accepted.
+2. **Public-key pinning (opt-in).** If pins are configured for a host, at least one certificate in the verified chain must match a pin, otherwise the connection is refused before anything is sent.
+
+Pinning adds protection against a mis-issued certificate from a trusted CA. It is not needed for the basic guarantee that you are talking to the real exchange; layer 1 provides that.
 
 ## Current Configuration
 
-### Coinbase Endpoints (Enabled & Enforced)
+**No pins are built in.** Earlier versions shipped hardcoded leaf-certificate pins for Coinbase, but they were never applied to connections and expired in December 2025. Exchange leaf certificates rotate every few months, so a pin compiled into the binary either blocks all connections once it goes stale or has to fail open.
 
-| Endpoint | Pin | Expiry |
-|----------|-----|--------|
-| `ws-feed.exchange.coinbase.com` | `mpzb4t3w5gAFZJGODlP0+FJa+wjD/bOQszdCDs6BTmU=` | Dec 22, 2025 |
-| `ws-feed.prime.coinbase.com` | `ERzVGmVjfqDVEe2YEp5l1B7zaXEJoSYinwL9InU8Pis=` | Jan 6, 2026 |
-| `advanced-trade-ws.coinbase.com` | `Is81uMxmmDbwnPDQSpN+FgZ5nfv2XenZ8Ql8zE4Vbzs=` | Dec 22, 2025 |
+Pins are read from `config/certificate_pins.json`, next to `secure_config.json`:
 
-**Status:** Pinning enabled and enforced
-**Issuer:** Google Trust Services (WE1)
-**Last Updated:** October 13, 2025
+- File absent: connections rely on chain and hostname verification. This is logged at startup.
+- File present and valid: pins are enforced for the hosts listed in it.
+- File present but unreadable or malformed: the market data feed is **not** created. A protection you asked for is never silently dropped.
+
+`config/certificate_pins.json` is excluded from Docker build contexts. Pins are not secret, but they are deployment specific.
 
 ## How It Works
 
-1. **Connection Attempt:** When connecting to a WebSocket endpoint (e.g., Coinbase)
-2. **Certificate Received:** Server presents its SSL/TLS certificate
-3. **Pin Extraction:** Extract SHA256 hash of the certificate's public key
-4. **Pin Validation:** Compare against configured pins
-5. **Decision:**
-   - Match -> Connection allowed
-   - Mismatch -> Connection rejected (if enforcement enabled)
+1. TCP connect, then the TLS handshake with SNI set to the endpoint host.
+2. OpenSSL validates the chain against the system trust store and checks the certificate against the hostname. Failure aborts the connection (`SSL handshake failed: certificate verify failed`).
+3. If the host has pins, the SHA-256 hash of the SubjectPublicKeyInfo of every certificate in the verified chain (leaf, intermediates, root) is compared with the configured pins.
+   - Any match: connection continues (`Certificate pin verified for <host>`).
+   - No match and `enforce: true`: connection refused (`Certificate pin verification failed for <host>`).
+   - No match and `enforce: false`: a warning is logged and the connection continues.
+4. Only then is the WebSocket handshake performed and any subscription (including the signed JWT) sent.
 
-## Extracting Certificate Pins
-
-### Using the Script (Recommended)
-
-```bash
-# Run the extraction script
-./scripts/extract_cert_pin.sh
-
-# Output shows pins for all configured endpoints
-```
-
-### Manual Extraction
-
-```bash
-# Connect and extract certificate pin
-echo | openssl s_client -connect ws-feed.exchange.coinbase.com:443 \
-  -servername ws-feed.exchange.coinbase.com 2>/dev/null \
-  | openssl x509 -pubkey -noout \
-  | openssl pkey -pubin -outform DER \
-  | openssl dgst -sha256 -binary \
-  | openssl base64
-```
-
-## Updating Certificate Pins
-
-### When to Update
-
-- **Before Expiry:** Update pins 1-2 weeks before certificate expiry
-- **Certificate Rotation:** When exchange rotates certificates
-- **Security Incident:** Immediately if certificate compromise suspected
-
-### Update Process
-
-1. **Extract New Pins:**
-   ```bash
-   ./scripts/extract_cert_pin.sh
-   ```
-
-2. **Update Source Code:**
-   - Edit: `core/utils/CertificatePinner.cpp`
-   - Function: `CertificatePinner::initializeDefaultPins()`
-   - Lines: 166-187
-
-3. **Update Pins:**
-   ```cpp
-   addPin("ws-feed.exchange.coinbase.com",
-          "NEW_PIN_HERE_BASE64_ENCODED=", true);
-   ```
-
-4. **Test:**
-   ```bash
-   # Rebuild
-   cd build && cmake --build . --target certificate_pinner_tests
-
-   # Run tests
-   ./certificate_pinner_tests
-   ```
-
-5. **Verify:**
-   - All tests pass
-   - Real certificate validation succeeds
-   - Check logs for "Certificate pin matched"
-
-## Configuration
-
-### In Code (Default)
-
-Pins are configured in `core/utils/CertificatePinner.cpp`:
-
-```cpp
-void CertificatePinner::initializeDefaultPins() {
-  addPin("ws-feed.exchange.coinbase.com",
-         "mpzb4t3w5gAFZJGODlP0+FJa+wjD/bOQszdCDs6BTmU=", true);
-  // ... more pins
-}
-```
-
-### Via Configuration File (Optional)
-
-Create `config/certificate_pins.json`:
+## Configuration File
 
 ```json
 {
   "enabled": true,
   "certificate_pins": {
-    "ws-feed.exchange.coinbase.com": {
+    "advanced-trade-ws.coinbase.com": {
       "enforce": true,
       "pins": [
-        "mpzb4t3w5gAFZJGODlP0+FJa+wjD/bOQszdCDs6BTmU=",
-        "BACKUP_PIN_HERE_IF_NEEDED="
+        "BASE64_SHA256_OF_PRIMARY_KEY=",
+        "BASE64_SHA256_OF_BACKUP_KEY="
       ]
     }
   }
 }
 ```
 
-Load at runtime:
-```cpp
-pinner->loadPinsFromFile("config/certificate_pins.json");
+- `enabled`: set to `false` to turn pinning off without deleting the file.
+- `enforce`: `false` gives report-only behaviour, useful when rolling out a new pin.
+- `pins`: Base64 SHA-256 hashes of public keys. Always list at least two.
+
+### What to Pin
+
+Because any certificate in the chain may satisfy a pin, you can choose:
+
+| Pin target | Rotation | Trade-off |
+|------------|----------|-----------|
+| Leaf key | Every few months | Tightest, but breaks at every renewal unless the key is reused |
+| Intermediate CA key | Years | Recommended: survives leaf renewals, still narrows trust to one issuer |
+| Root CA key | Many years | Most stable, widest |
+
+Pin an intermediate plus a backup (another intermediate or the root of the same CA) so that an issuer change does not lock you out.
+
+## Extracting Pins
+
+```bash
+./scripts/extract_cert_pin.sh
 ```
+
+prints the leaf pin for the Coinbase endpoints. To get the pin of each certificate the server sends (leaf first, then intermediates):
+
+```bash
+HOST=advanced-trade-ws.coinbase.com
+openssl s_client -connect "$HOST:443" -servername "$HOST" -showcerts </dev/null 2>/dev/null \
+  | awk '/BEGIN CERT/{n++} n{print > ("cert" n ".pem")}'
+
+for f in cert*.pem; do
+  openssl x509 -in "$f" -noout -subject
+  openssl x509 -in "$f" -pubkey -noout \
+    | openssl pkey -pubin -outform DER \
+    | openssl dgst -sha256 -binary | openssl base64
+done
+```
+
+Extract pins over a network you trust, and compare against a second source where possible.
+
+## Updating Pins
+
+1. Extract the new pin and add it to `pins` **alongside** the old one.
+2. Restart; check the log for `Certificate pin verified for <host>`.
+3. Remove the old pin once the new certificate is in service.
+
+No rebuild is needed.
 
 ## Testing
 
-### Run Certificate Pinning Tests
-
 ```bash
-# Build tests
 cd build && cmake --build . --target certificate_pinner_tests
-
-# Run tests
 ./certificate_pinner_tests
 ```
 
-### Expected Output
-
-```
-[==========] Running 6 tests from 1 test suite.
-...
-=== Testing Real Coinbase Certificate Pinning ===
-Actual certificate pin: mpzb4t3w5gAFZJGODlP0+FJa+wjD/bOQszdCDs6BTmU=
-Certificate Subject: /CN=exchange.coinbase.com
-Certificate Issuer: /C=US/O=Google Trust Services/CN=WE1
-=== Certificate Pinning Test PASSED ===
-...
-[  PASSED  ] 6 tests.
-```
+The suite generates its own certificates, so it does not depend on the network or on any exchange's current certificate. One additional test fetches a real certificate and is skipped when the endpoint cannot be reached.
 
 ## Troubleshooting
 
-### Connection Fails with "Certificate pin verification failed"
+### `SSL handshake failed: certificate verify failed`
 
-**Cause:** Certificate changed (rotation or MITM attack)
+The chain or hostname check failed. Causes: a TLS-intercepting proxy, a missing or outdated system CA bundle, a wrong system clock, or an endpoint override whose certificate does not cover that host. Pinning is not involved.
 
-**Solution:**
-1. Extract current certificate pin
-2. Compare with configured pin
-3. If legitimate rotation, update pin
-4. If unexpected, investigate security incident
+### `Certificate pin verification failed for <host>`
 
-### Test Fails: "Could not connect to Coinbase"
+Chain and hostname were valid, but nothing in the chain matches your pins: either the exchange changed issuer or key, or something is presenting a different (CA-valid) certificate. Extract the current pins from a trusted network and compare before changing anything.
 
-**Cause:** Network issue or endpoint unavailable
+### `Failed to load certificate pins from ...; refusing to create the market data feed`
 
-**Solution:**
-- Check internet connection
-- Verify endpoint is accessible: `curl -I https://ws-feed.exchange.coinbase.com`
-- Firewall/proxy may be blocking connection
+`config/certificate_pins.json` exists but is not valid. Fix the file, or remove it to run without pinning.
 
-### Warning: "Certificate pin mismatch (not enforced)"
+### `Certificate pin mismatch for <host> (not enforced)`
 
-**Cause:** Pin mismatch but enforcement disabled
-
-**Solution:**
-- This is informational when `enforce: false`
-- Update pin or enable enforcement for production
-
-## Best Practices
-
-### Multiple Pins per Endpoint
-
-Include backup pins for certificate rotation:
-
-```cpp
-// Current certificate
-addPin("ws-feed.exchange.coinbase.com",
-       "mpzb4t3w5gAFZJGODlP0+FJa+wjD/bOQszdCDs6BTmU=", true);
-
-// Backup pin (for rotation)
-addPin("ws-feed.exchange.coinbase.com",
-       "BACKUP_PIN_BASE64=", true);
-```
-
-### Pin Expiry Monitoring
-
-Set calendar reminders:
-- **90 days before expiry:** Extract backup pins
-- **30 days before expiry:** Test with backup pins
-- **7 days before expiry:** Deploy updated pins
-
-### Development vs Production
-
-```cpp
-// Development: Log warnings but don't enforce
-addPin("ws-feed.exchange.coinbase.com", "pin==", false);
-
-// Production: Enforce pinning
-addPin("ws-feed.exchange.coinbase.com", "pin==", true);
-```
-
-## Security Considerations
-
-### Benefits
-
-- Prevents MITM attacks
-- Protects against compromised CAs
-- Detects certificate changes immediately
-
-### Risks
-
-- **Availability Risk:** Outdated pins block legitimate connections
-- **Maintenance:** Requires pin updates before cert expiry
-- **Monitoring:** Must track certificate expiry dates
-
-### Recommendations
-
-1. **Always enable pinning in production**
-2. **Monitor certificate expiry dates**
-3. **Include backup pins for rotation**
-4. **Test pin updates in staging first**
-5. **Document pin update procedures**
+The host is in report-only mode (`enforce: false`).
 
 ## API Reference
 
-### Adding Pins
-
 ```cpp
-// Add single pin
-pinner->addPin(hostname, sha256Pin, enforce);
+utils::CertificatePinner pinner;                 // no pins
+pinner.addPin(hostname, base64Sha256Pin, /*enforce=*/true);
+pinner.loadPinsFromFile("config/certificate_pins.json");
 
-// Example
-pinner->addPin("ws-feed.exchange.coinbase.com",
-               "mpzb4t3w5gAFZJGODlP0+FJa+wjD/bOQszdCDs6BTmU=",
-               true);
+pinner.hasPins(hostname);
+pinner.verifyCertificate(hostname, x509);        // single certificate
+pinner.verifyChain(hostname, chain);             // std::vector<X509*>
+pinner.verifyFingerprints(hostname, fingerprints);
+
+CertificatePinner::getCertificateFingerprint(x509);
+pinner.setEnabled(false);
 ```
 
-### Verifying Certificates
-
-```cpp
-// Verify certificate against pins
-bool valid = pinner->verifyCertificate(hostname, x509_cert);
-
-if (!valid) {
-    // Connection rejected - potential security issue
-}
-```
-
-### Enable/Disable Pinning
-
-```cpp
-// Disable pinning (not recommended for production)
-pinner->setEnabled(false);
-
-// Check status
-bool enabled = pinner->isEnabled();
-```
+`WebSocketMarketDataFeed::loadCertificatePins(path)` installs pins on a feed before `start()`; `ExchangeConnectorFactory` calls it automatically when the pin file exists.
 
 ## References
 
-- **Implementation:** `core/utils/CertificatePinner.cpp`
-- **Header:** `core/utils/CertificatePinner.h`
+- **Implementation:** `core/utils/CertificatePinner.{h,cpp}`
+- **Connection code:** `exchange/connector/WebSocketMarketDataFeed.cpp` (`connectWebSocket`, `verifyPinnedCertificates`)
 - **Tests:** `tests/unit/CertificatePinnerTest.cpp`
-- **Extraction Script:** `scripts/extract_cert_pin.sh`
-
-## Support
-
-For questions or issues:
-1. Check test output: `./certificate_pinner_tests`
-2. Review logs for pin verification errors
-3. Re-extract pins if certificates rotated
-4. See [Credentials Guide](./credentials.md) for API key security practices
+- **Extraction script:** `scripts/extract_cert_pin.sh`
+- See the [Credentials Guide](./credentials.md) for API key storage

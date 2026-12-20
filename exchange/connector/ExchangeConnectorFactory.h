@@ -32,13 +32,17 @@ public:
   bool isExchangeSupported(const std::string& exchangeName) const;
   std::vector<std::string> getSupportedExchanges() const;
 
+  // Sets credentials in memory only; call saveApiCredentials() to persist.
   bool setApiCredentials(
       const std::string& exchangeName, const std::string& apiKey,
       const std::string& apiSecret,
       const std::optional<std::string>& passphrase = std::nullopt);
 
   bool hasApiCredentials(const std::string& exchangeName) const;
-  bool saveApiCredentials();
+
+  // Persist credentials set with setApiCredentials(). The master password is
+  // not retained by the factory, so it has to be supplied again.
+  bool saveApiCredentials(const std::string& masterPassword);
 
 private:
   WebSocketMarketDataFeed::Exchange
@@ -46,7 +50,6 @@ private:
 
   bool m_isInitialized;
   std::string m_configPath;
-  std::string m_masterPassword;
   std::shared_ptr<utils::SecureConfig> m_secureConfig;
   std::shared_ptr<utils::ApiCredentials> m_apiCredentials;
   std::unordered_map<std::string, std::shared_ptr<MarketDataFeed>>

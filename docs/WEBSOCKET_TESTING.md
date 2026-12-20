@@ -114,7 +114,7 @@ When the WebSocket server is running correctly, you should see:
 [info] Visualization dashboard available at:
   WebSocket: ws://localhost:8089
   REST API: http://localhost:8090
-  Dashboard: file://visualization/static/index.html
+  REST API and dashboard: http://127.0.0.1:8081/
 ```
 
 When a client connects successfully:

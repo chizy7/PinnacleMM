@@ -1,6 +1,9 @@
 #include "../../visualization/WebServer.h"
 
+#include <filesystem>
+#include <fstream>
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 namespace pinnacle::visualization {
 
@@ -369,6 +372,274 @@ TEST_F(RestHandler, ReturnsEmptyArrayForChartRangeWithNoMatches) {
   ASSERT_EQ(response.result(), http::status::ok);
   EXPECT_TRUE(body["data"].is_array());
   EXPECT_TRUE(body["data"].empty());
+}
+
+// ---------------------------------------------------------------------------
+// Access control and static file serving
+// ---------------------------------------------------------------------------
+
+class RestSecurity : public ::testing::Test {
+protected:
+  void SetUp() override {
+    base = std::filesystem::temp_directory_path() /
+           ("pinnacle-web-" + std::to_string(::getpid()) + "-" +
+            ::testing::UnitTest::GetInstance()->current_test_info()->name());
+    std::filesystem::remove_all(base);
+    std::filesystem::create_directories(base / "static" / "sub");
+
+    write(base / "static" / "index.html", "<html>dashboard</html>");
+    write(base / "static" / "app.js", "console.log('app');");
+    write(base / "static" / "sub" / "nested.css", "body{}");
+    write(base / "secret.txt", "TOP-SECRET");
+    // A sibling whose name starts with the root's name must not match
+    std::filesystem::create_directories(base / "static-private");
+    write(base / "static-private" / "keys.txt", "TOP-SECRET");
+
+    server.setStaticRoot((base / "static").string());
+  }
+
+  void TearDown() override { std::filesystem::remove_all(base); }
+
+  static void write(const std::filesystem::path& path,
+                    const std::string& content) {
+    std::ofstream out(path, std::ios::binary);
+    out << content;
+  }
+
+  http::response<http::string_body>
+  request(const std::string& target, http::verb verb = http::verb::get,
+          const std::string& host = "", const std::string& authorization = "") {
+    http::request<http::string_body> req{verb, target, 11};
+    if (!host.empty()) {
+      req.set(http::field::host, host);
+    }
+    if (!authorization.empty()) {
+      req.set(http::field::authorization, authorization);
+    }
+    return server.handleRequest(std::move(req));
+  }
+
+  std::filesystem::path base;
+  std::shared_ptr<PerformanceCollector> collector =
+      std::make_shared<PerformanceCollector>();
+  RestAPIServer server{collector};
+};
+
+TEST_F(RestSecurity, ServesFilesInsideStaticRoot) {
+  auto index = request("/");
+  EXPECT_EQ(index.result(), http::status::ok);
+  EXPECT_EQ(index.body(), "<html>dashboard</html>");
+  EXPECT_EQ(index[http::field::content_type], "text/html");
+
+  auto script = request("/app.js");
+  EXPECT_EQ(script.result(), http::status::ok);
+  EXPECT_EQ(script[http::field::content_type], "application/javascript");
+
+  auto nested = request("/sub/nested.css?v=1");
+  EXPECT_EQ(nested.result(), http::status::ok);
+  EXPECT_EQ(nested.body(), "body{}");
+
+  EXPECT_EQ(request("/missing.html").result(), http::status::not_found);
+  // Directories are not files
+  EXPECT_EQ(request("/sub").result(), http::status::not_found);
+}
+
+TEST_F(RestSecurity, BlocksPathTraversalOutOfStaticRoot) {
+  for (const char* target : {
+           "/../secret.txt",
+           "/sub/../../secret.txt",
+           "/%2e%2e/secret.txt",
+           "/%2E%2E%2Fsecret.txt",
+           "/..%2fsecret.txt",
+           "/%252e%252e/secret.txt",
+           "/..\\secret.txt",
+           "/%5c..%5csecret.txt",
+           "/../static-private/keys.txt",
+           "/sub/..",
+           "/%00/../secret.txt",
+           "/app.js%00.html",
+           "/%zz",
+           "/../../../../../../../../etc/passwd",
+           "//etc/passwd",
+       }) {
+    auto res = request(target);
+    EXPECT_EQ(res.result(), http::status::not_found) << target;
+    EXPECT_EQ(res.body().find("TOP-SECRET"), std::string::npos) << target;
+    EXPECT_EQ(res.body().find("root:"), std::string::npos) << target;
+  }
+}
+
+TEST_F(RestSecurity, DoesNotFollowSymlinkOutOfStaticRoot) {
+  std::error_code ec;
+  std::filesystem::create_symlink(base / "secret.txt",
+                                  base / "static" / "link.txt", ec);
+  if (ec) {
+    GTEST_SKIP() << "symlinks not available";
+  }
+
+  auto res = request("/link.txt");
+  EXPECT_EQ(res.result(), http::status::not_found);
+  EXPECT_EQ(res.body().find("TOP-SECRET"), std::string::npos);
+}
+
+TEST_F(RestSecurity, RejectsNonReadMethods) {
+  for (auto verb : {http::verb::post, http::verb::put, http::verb::delete_,
+                    http::verb::patch}) {
+    auto res = request("/api/v1/strategies", verb);
+    EXPECT_EQ(res.result(), http::status::method_not_allowed);
+  }
+
+  auto head = request("/api/health", http::verb::head);
+  EXPECT_EQ(head.result(), http::status::ok);
+  EXPECT_TRUE(head.body().empty());
+}
+
+TEST_F(RestSecurity, RejectsUnexpectedHostHeader) {
+  // DNS rebinding: the browser believes it is talking to attacker.example
+  EXPECT_EQ(
+      request("/api/v1/strategies", http::verb::get, "attacker.example:8081")
+          .result(),
+      http::status::forbidden);
+  EXPECT_EQ(
+      request("/", http::verb::get, "127.0.0.1.attacker.example").result(),
+      http::status::forbidden);
+
+  for (const char* host : {"localhost:8081", "127.0.0.1:8081", "[::1]:8081",
+                           "192.168.1.20:8081", "LOCALHOST"}) {
+    EXPECT_EQ(request("/api/v1/strategies", http::verb::get, host).result(),
+              http::status::ok)
+        << host;
+  }
+
+  AccessPolicy policy;
+  policy.allowedOrigins = {"https://dash.example.com"};
+  server.setAccessPolicy(policy);
+  EXPECT_EQ(request("/api/v1/strategies", http::verb::get, "dash.example.com")
+                .result(),
+            http::status::ok);
+}
+
+TEST_F(RestSecurity, RequiresTokenForApiWhenConfigured) {
+  AccessPolicy policy;
+  policy.authToken = "s3cret-token";
+  server.setAccessPolicy(policy);
+
+  EXPECT_EQ(request("/api/v1/strategies").result(), http::status::unauthorized);
+  EXPECT_EQ(request("/api/risk/state").result(), http::status::unauthorized);
+  EXPECT_EQ(request("/api/v1/strategies?token=wrong").result(),
+            http::status::unauthorized);
+  EXPECT_EQ(
+      request("/api/v1/strategies", http::verb::get, "", "Bearer s3cret-toke")
+          .result(),
+      http::status::unauthorized);
+
+  EXPECT_EQ(request("/api/v1/strategies?token=s3cret-token").result(),
+            http::status::ok);
+  EXPECT_EQ(
+      request("/api/v1/strategies", http::verb::get, "", "Bearer s3cret-token")
+          .result(),
+      http::status::ok);
+
+  // Liveness probe and the static shell carry no trading data
+  EXPECT_EQ(request("/api/health").result(), http::status::ok);
+  EXPECT_EQ(request("/").result(), http::status::ok);
+}
+
+TEST_F(RestSecurity, RejectsMalformedStrategyIds) {
+  EXPECT_EQ(request("/api/v1/strategies/a%20b/performance").result(),
+            http::status::bad_request);
+  EXPECT_EQ(request("/api/v1/strategies/<script>/charts/pnl").result(),
+            http::status::bad_request);
+}
+
+TEST_F(RestSecurity, SetsSecurityHeaders) {
+  auto res = request("/api/health");
+  EXPECT_EQ(res["X-Content-Type-Options"], "nosniff");
+  EXPECT_EQ(res["X-Frame-Options"], "DENY");
+  // No cross-origin access is granted
+  EXPECT_EQ(res.count(http::field::access_control_allow_origin), 0u);
+}
+
+TEST(AccessPolicyTest, DefaultsToLoopback) {
+  AccessPolicy policy;
+  EXPECT_EQ(policy.bindAddress, "127.0.0.1");
+  VisualizationServer::Config config;
+  EXPECT_EQ(config.bindAddress, "127.0.0.1");
+}
+
+TEST(AccessPolicyTest, ExtractsHostNames) {
+  EXPECT_EQ(extractHostName("localhost:8080"), "localhost");
+  EXPECT_EQ(extractHostName("http://LocalHost:8081"), "localhost");
+  EXPECT_EQ(extractHostName("https://dash.example.com/path"),
+            "dash.example.com");
+  EXPECT_EQ(extractHostName("[::1]:8080"), "[::1]");
+  EXPECT_EQ(extractHostName("http://[::1]:8081"), "[::1]");
+  EXPECT_EQ(extractHostName("null"), "null");
+}
+
+TEST(AccessPolicyTest, OriginCheckBlocksCrossSiteWebSockets) {
+  AccessPolicy policy;
+
+  // Non-browser clients send no Origin
+  EXPECT_TRUE(isOriginAllowed("", "localhost:8080", policy));
+
+  // The dashboard, served from the REST port on the same host
+  EXPECT_TRUE(
+      isOriginAllowed("http://localhost:8081", "localhost:8080", policy));
+  EXPECT_TRUE(
+      isOriginAllowed("http://127.0.0.1:8081", "localhost:8080", policy));
+  EXPECT_TRUE(
+      isOriginAllowed("http://192.168.1.20:8081", "192.168.1.20:8080", policy));
+
+  // Any other website the user happens to have open
+  EXPECT_FALSE(
+      isOriginAllowed("https://attacker.example", "localhost:8080", policy));
+  EXPECT_FALSE(isOriginAllowed("http://localhost.attacker.example",
+                               "localhost:8080", policy));
+  EXPECT_FALSE(isOriginAllowed("http://127.0.0.1.attacker.example:8081",
+                               "127.0.0.1:8080", policy));
+  // A page on another machine of the LAN
+  EXPECT_FALSE(
+      isOriginAllowed("http://192.168.1.99:3000", "192.168.1.20:8080", policy));
+  // DNS rebinding: origin and Host agree, but on a name we do not know
+  EXPECT_FALSE(isOriginAllowed("http://attacker.example:8081",
+                               "attacker.example:8080", policy));
+  // file:// pages and sandboxed frames, unless opted in
+  EXPECT_FALSE(isOriginAllowed("null", "localhost:8080", policy));
+
+  policy.allowedOrigins = {"null", "https://dash.example.com"};
+  EXPECT_TRUE(isOriginAllowed("null", "localhost:8080", policy));
+  EXPECT_TRUE(
+      isOriginAllowed("https://DASH.example.com", "dash.example.com", policy));
+  EXPECT_FALSE(
+      isOriginAllowed("https://other.example.com", "dash.example.com", policy));
+}
+
+TEST(AccessPolicyTest, TokenComparison) {
+  AccessPolicy open;
+  EXPECT_TRUE(isTokenValid("", open));
+  EXPECT_TRUE(isTokenValid("anything", open));
+
+  AccessPolicy locked;
+  locked.authToken = "abc123";
+  EXPECT_TRUE(isTokenValid("abc123", locked));
+  EXPECT_FALSE(isTokenValid("", locked));
+  EXPECT_FALSE(isTokenValid("abc124", locked));
+  EXPECT_FALSE(isTokenValid("abc1234", locked));
+
+  EXPECT_EQ(extractAccessToken("Bearer abc123", "/"), "abc123");
+  EXPECT_EQ(extractAccessToken("bearer abc123", "/"), "abc123");
+  EXPECT_EQ(extractAccessToken("", "/?token=abc123&x=1"), "abc123");
+  EXPECT_EQ(extractAccessToken("", "/"), "");
+  EXPECT_EQ(extractAccessToken("Basic abc123", "/"), "");
+}
+
+TEST(AccessPolicyTest, UrlDecoding) {
+  std::string out;
+  EXPECT_TRUE(urlDecodePath("/a%20b/%2e%2E", out));
+  EXPECT_EQ(out, "/a b/..");
+  EXPECT_FALSE(urlDecodePath("/bad%2", out));
+  EXPECT_FALSE(urlDecodePath("/bad%zz", out));
 }
 
 } // namespace pinnacle::visualization

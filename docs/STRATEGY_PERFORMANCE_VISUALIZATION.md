@@ -101,7 +101,7 @@ make -j$(nproc)
 
 ### Accessing the Dashboard
 1. **Start PinnacleMM** with visualization enabled
-2. **Open web browser** and navigate to: `file://visualization/static/index.html`
+2. **Open web browser** and navigate to: `http://localhost:8081/` (served by the REST API port; run from the repository root). The servers listen on `127.0.0.1` only unless `--viz-bind` is given; see `docs/security/credentials.md` for exposure, token and origin settings.
 3. **Connect to server** using the connection settings (localhost:8080 by default)
 4. **Select strategy** from the dropdown to begin monitoring
 
@@ -487,10 +487,12 @@ grep "PerformanceCollector" pinnaclemm.log
 ## Security Considerations
 
 ### Network Security
-- **Firewall Configuration**: Restrict access to visualization ports
-- **HTTPS/WSS**: Use secure protocols in production
-- **Authentication**: Implement access controls for sensitive data
-- **Rate Limiting**: Prevent abuse of API endpoints
+- **Loopback by default**: Both servers listen on `127.0.0.1`; pass `--viz-bind <address>` to expose them
+- **Access token**: Set `PINNACLE_VIZ_TOKEN` to require a token for the API and WebSocket (open the dashboard as `http://host:8081/?token=<token>`)
+- **Browser protections**: `Origin` and `Host` headers are checked; extra origins can be allowed with `--viz-allowed-origins`
+- **Rate Limiting**: REST requests and WebSocket connections are limited per client address
+- **HTTPS/WSS**: Not built in. Put a TLS-terminating reverse proxy in front before exposing the dashboard beyond a trusted network
+- **Firewall Configuration**: Still restrict access to the visualization ports when binding to a non-loopback address
 
 ### Data Protection
 - **Sensitive Information**: Avoid exposing API keys or credentials

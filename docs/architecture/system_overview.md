@@ -70,7 +70,7 @@ Handles interaction with exchanges and market data.
 - Handles network I/O efficiently with Boost.Beast WebSocket + SSL/TLS
 - Manages live market data flow from real exchanges
 - Enterprise-grade security with multiple protection layers
-- Secure credential storage with AES-256-CBC encryption + unique salts + 100,000 PBKDF2 iterations
+- Secure credential storage with AES-256-GCM authenticated encryption + unique salts + 600,000 PBKDF2 iterations
 - Comprehensive input validation preventing injection attacks
 - Certificate pinning for WebSocket SSL connections
 - Audit logging and rate limiting for security monitoring

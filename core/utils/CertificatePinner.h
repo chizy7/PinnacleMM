@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 #include <openssl/sha.h>
 #include <openssl/x509.h>
 #include <string>
@@ -12,7 +13,18 @@ namespace utils {
 
 /**
  * @class CertificatePinner
- * @brief Certificate pinning implementation for enhanced SSL security
+ * @brief Public-key pinning on top of normal TLS chain/hostname validation
+ *
+ * A pin is the Base64-encoded SHA-256 hash of a certificate's
+ * SubjectPublicKeyInfo. A connection passes when any certificate in the
+ * presented (verified) chain matches any pin configured for the hostname, so
+ * an intermediate or root CA key can be pinned instead of a short-lived leaf.
+ *
+ * No pins are built in: leaf certificates rotate every few months and a stale
+ * built-in pin would either block every connection or have to fail open. Pins
+ * are loaded from a configuration file (see docs/security/
+ * CERTIFICATE_PINNING.md). A host without pins is checked by the regular
+ * certificate chain and hostname verification only.
  */
 class CertificatePinner {
 public:
@@ -32,7 +44,7 @@ public:
   };
 
   /**
-   * @brief Initialize certificate pinner with default exchange pins
+   * @brief Create a pinner with no pins configured
    */
   CertificatePinner();
 
@@ -47,13 +59,40 @@ public:
               bool enforce = true);
 
   /**
-   * @brief Verify certificate against pinned certificates
+   * @brief Whether any pin is configured for a hostname
+   */
+  bool hasPins(const std::string& hostname) const;
+
+  /**
+   * @brief Verify a single certificate against the pins for a hostname
    *
    * @param hostname Target hostname
    * @param cert X.509 certificate to verify
-   * @return true if certificate is valid (pinned or allowed)
+   * @return true if the host has no pins, pinning is disabled, the certificate
+   * matches a pin, or the mismatch is not enforced. A missing certificate
+   * fails when the host has enforced pins.
    */
-  bool verifyCertificate(const std::string& hostname, X509* cert);
+  bool verifyCertificate(const std::string& hostname, X509* cert) const;
+
+  /**
+   * @brief Verify a certificate chain against the pins for a hostname
+   *
+   * Passes when any certificate in the chain matches any pin.
+   *
+   * @param hostname Target hostname
+   * @param chain Certificates presented by (or verified for) the peer
+   */
+  bool verifyChain(const std::string& hostname,
+                   const std::vector<X509*>& chain) const;
+
+  /**
+   * @brief Verify public-key fingerprints against the pins for a hostname
+   *
+   * @param hostname Target hostname
+   * @param fingerprints Base64 SHA-256 SPKI hashes of the peer's chain
+   */
+  bool verifyFingerprints(const std::string& hostname,
+                          const std::vector<std::string>& fingerprints) const;
 
   /**
    * @brief Load certificate pins from configuration file
@@ -76,14 +115,14 @@ public:
    *
    * @param enabled Whether to enable pinning
    */
-  void setEnabled(bool enabled) { m_enabled = enabled; }
+  void setEnabled(bool enabled);
 
   /**
    * @brief Check if certificate pinning is enabled
    *
    * @return true if enabled
    */
-  bool isEnabled() const { return m_enabled; }
+  bool isEnabled() const;
 
   /**
    * @brief Get SHA256 fingerprint of a certificate's public key
@@ -96,11 +135,7 @@ public:
 private:
   std::unordered_map<std::string, PinConfig> m_pins;
   bool m_enabled;
-
-  /**
-   * @brief Initialize default certificate pins for major exchanges
-   */
-  void initializeDefaultPins();
+  mutable std::mutex m_mutex;
 
   /**
    * @brief Extract public key from certificate and compute SHA256
@@ -109,52 +144,14 @@ private:
    * @param hash Output buffer for SHA256 hash (32 bytes)
    * @return true if successful
    */
-  bool extractPublicKeyHash(X509* cert,
-                            unsigned char hash[SHA256_DIGEST_LENGTH]);
+  static bool extractPublicKeyHash(X509* cert,
+                                   unsigned char hash[SHA256_DIGEST_LENGTH]);
 
   /**
    * @brief Convert binary hash to Base64 string
-   *
-   * @param hash Binary hash data
-   * @param length Hash length in bytes
-   * @return Base64-encoded string
    */
-  std::string hashToBase64(const unsigned char* hash, size_t length);
-
-  /**
-   * @brief Convert Base64 string to binary hash
-   *
-   * @param base64 Base64-encoded string
-   * @param hash Output buffer
-   * @param maxLength Maximum output buffer size
-   * @return Number of bytes written
-   */
-  size_t base64ToHash(const std::string& base64, unsigned char* hash,
-                      size_t maxLength);
+  static std::string hashToBase64(const unsigned char* hash, size_t length);
 };
-
-/**
- * @brief SSL context verification callback for certificate pinning
- *
- * @param preverify_ok Pre-verification result from OpenSSL
- * @param ctx SSL context
- * @return 1 if verification passes, 0 otherwise
- */
-int certificatePinningCallback(int preverify_ok, X509_STORE_CTX* ctx);
-
-/**
- * @brief Set global certificate pinner instance for callbacks
- *
- * @param pinner Certificate pinner instance
- */
-void setGlobalCertificatePinner(std::shared_ptr<CertificatePinner> pinner);
-
-/**
- * @brief Get global certificate pinner instance
- *
- * @return Shared pointer to certificate pinner
- */
-std::shared_ptr<CertificatePinner> getGlobalCertificatePinner();
 
 } // namespace utils
 } // namespace pinnacle

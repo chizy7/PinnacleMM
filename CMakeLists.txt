@@ -450,6 +450,20 @@ if(BUILD_TESTS)
     OpenSSL::Crypto)
   add_test(NAME CertificatePinnerTests COMMAND certificate_pinner_tests)
 
+  # Security tests - credential store encryption, input validation, rate
+  # limiting
+  add_executable(security_tests tests/unit/SecurityTests.cpp)
+  target_link_libraries(
+    security_tests
+    core
+    exchange
+    GTest::gtest_main
+    GTest::gtest
+    Threads::Threads
+    OpenSSL::SSL
+    OpenSSL::Crypto)
+  add_test(NAME SecurityTests COMMAND security_tests)
+
   # FIX Protocol tests - Tests factory patterns, configuration, and core FIX
   # integration
   add_executable(fix_basic_test tests/fix_basic_test.cpp)

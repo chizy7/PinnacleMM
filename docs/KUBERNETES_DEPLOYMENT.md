@@ -204,7 +204,7 @@ kubectl port-forward -n pinnaclemm svc/pinnaclemm-ws 8080:8080 &
 kubectl port-forward -n pinnaclemm svc/pinnaclemm-api 8081:8081 &
 ```
 
-Then open `visualization/static/index.html` in your browser.
+Then open `http://localhost:8081/` in your browser (the process must be started from the repository root so it can find `visualization/static`).
 
 ### Key Endpoints
 

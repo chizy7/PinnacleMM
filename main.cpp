@@ -9,6 +9,7 @@
 #include "core/risk/RiskManager.h"
 #include "core/risk/VaREngine.h"
 #include "core/utils/AuditLogger.h"
+#include "core/utils/InputValidator.h"
 #include "core/utils/JsonLogger.h"
 #include "core/utils/SecureInput.h"
 #include "core/utils/TimeUtils.h"
@@ -30,6 +31,7 @@
 #include <boost/program_options.hpp>
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <spdlog/sinks/basic_file_sink.h>
@@ -62,6 +64,16 @@ int setupCredentials() {
 
   if (masterPassword.empty()) {
     std::cerr << "Error: Master password cannot be empty" << std::endl;
+    return 1;
+  }
+
+  // The master password is the only thing protecting the stored API keys
+  // against offline guessing if the file is copied, so require a strong one.
+  auto passwordCheck =
+      pinnacle::utils::InputValidator::validatePassword(masterPassword);
+  if (!passwordCheck.valid) {
+    std::cerr << "Error: " << passwordCheck.errorMessage << std::endl;
+    pinnacle::utils::SecureInput::clearSensitiveString(masterPassword);
     return 1;
   }
 
@@ -98,17 +110,37 @@ int setupCredentials() {
             "Enter Passphrase (optional, press Enter to skip): ");
       }
 
-      // Set credentials
-      std::optional<std::string> passphraseOpt =
-          passphrase.empty() ? std::nullopt : std::make_optional(passphrase);
-      if (apiCredentials.setCredentials(exchange, apiKey, apiSecret,
-                                        passphraseOpt)) {
-        std::cout << "✓ " << exchange << " credentials configured successfully"
+      // Validate before storing: a key with stray whitespace or control
+      // characters would be saved and then fail at connect time
+      auto keyCheck = pinnacle::utils::InputValidator::validateApiKey(apiKey);
+      if (!keyCheck.valid) {
+        std::cerr << "✗ " << exchange
+                  << " credentials not saved: " << keyCheck.errorMessage
+                  << std::endl;
+      } else if (apiSecret.empty()) {
+        std::cerr << "✗ " << exchange
+                  << " credentials not saved: API secret cannot be empty"
                   << std::endl;
       } else {
-        std::cerr << "✗ Failed to configure " << exchange << " credentials"
-                  << std::endl;
+        // Set credentials
+        std::optional<std::string> passphraseOpt =
+            passphrase.empty() ? std::nullopt : std::make_optional(passphrase);
+        if (apiCredentials.setCredentials(exchange, apiKey, apiSecret,
+                                          passphraseOpt)) {
+          std::cout << "✓ " << exchange
+                    << " credentials configured successfully" << std::endl;
+        } else {
+          std::cerr << "✗ Failed to configure " << exchange << " credentials"
+                    << std::endl;
+        }
+        if (passphraseOpt) {
+          pinnacle::utils::SecureInput::clearSensitiveString(*passphraseOpt);
+        }
       }
+
+      // Don't leave copies of the secrets in freed memory
+      pinnacle::utils::SecureInput::clearSensitiveString(apiSecret);
+      pinnacle::utils::SecureInput::clearSensitiveString(passphrase);
     } else {
       std::cout << "Skipping " << exchange << " configuration" << std::endl;
     }
@@ -137,7 +169,9 @@ int setupCredentials() {
   }
 
   std::string secureConfigPath = configPath + "/secure_config.json";
-  if (secureConfig.saveToFile(secureConfigPath, masterPassword)) {
+  bool saved = secureConfig.saveToFile(secureConfigPath, masterPassword);
+  pinnacle::utils::SecureInput::clearSensitiveString(masterPassword);
+  if (saved) {
     std::cout << "✓ Configuration saved to " << secureConfigPath << std::endl;
     std::cout << std::endl;
     std::cout << "Setup complete! You can now run PinnacleMM in live mode:"
@@ -188,7 +222,15 @@ int main(int argc, char* argv[]) {
             "viz-ws-port", po::value<int>()->default_value(8080),
             "WebSocket port for real-time updates")(
             "viz-api-port", po::value<int>()->default_value(8081),
-            "REST API port for data access")
+            "REST API port for data access")(
+            "viz-bind", po::value<std::string>()->default_value("127.0.0.1"),
+            "Address the visualization servers listen on. The default only "
+            "accepts connections from this machine; use 0.0.0.0 to expose "
+            "them and set PINNACLE_VIZ_TOKEN to require a token")(
+            "viz-allowed-origins", po::value<std::string>()->default_value(""),
+            "Comma-separated extra browser origins allowed to open the "
+            "WebSocket (e.g. https://dash.example.com, or null for a "
+            "dashboard opened from file://)")
 #endif
             ("json-log", po::bool_switch()->default_value(false),
              "Enable JSON structured logging to file")(
@@ -258,6 +300,53 @@ int main(int argc, char* argv[]) {
       symbols.push_back(symbol); // fallback to --symbol
     }
     bool multiInstrument = symbols.size() > 1;
+
+    // Validate command line input before it is used to build file names,
+    // subscription messages or listening sockets
+    {
+      using pinnacle::utils::InputValidator;
+      std::vector<std::pair<std::string, pinnacle::utils::ValidationResult>>
+          checks;
+
+      checks.emplace_back("--symbol", InputValidator::validateSymbol(symbol));
+      for (const auto& s : symbols) {
+        checks.emplace_back("--symbols (" + InputValidator::sanitizeString(s) +
+                                ")",
+                            InputValidator::validateSymbol(s));
+      }
+      checks.emplace_back("--exchange",
+                          InputValidator::validateExchangeName(exchangeName));
+
+      // Paths come from the operator, so they may point anywhere (including
+      // ../config/... when launched from build/), but must be well formed
+      checks.emplace_back("--config",
+                          InputValidator::validateFilePath(configFile, true));
+      checks.emplace_back("--logfile",
+                          InputValidator::validateFilePath(logFile, true));
+      checks.emplace_back("--ml-config",
+                          InputValidator::validateFilePath(
+                              vm["ml-config"].as<std::string>(), true));
+      checks.emplace_back("--json-log-file",
+                          InputValidator::validateFilePath(
+                              vm["json-log-file"].as<std::string>(), true));
+      checks.emplace_back("--backtest-output",
+                          InputValidator::validateFilePath(
+                              vm["backtest-output"].as<std::string>(), true));
+#ifdef BUILD_VISUALIZATION
+      checks.emplace_back("--viz-ws-port", InputValidator::validatePort(
+                                               vm["viz-ws-port"].as<int>()));
+      checks.emplace_back("--viz-api-port", InputValidator::validatePort(
+                                                vm["viz-api-port"].as<int>()));
+#endif
+
+      for (const auto& check : checks) {
+        if (!check.second.valid) {
+          std::cerr << "Invalid value for " << check.first << ": "
+                    << check.second.errorMessage << std::endl;
+          return 1;
+        }
+      }
+    }
 
     // Initialize logger
     auto console_sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
@@ -672,6 +761,21 @@ int main(int argc, char* argv[]) {
       pinnacle::visualization::VisualizationServer::Config vizConfig;
       vizConfig.webSocketPort = vm["viz-ws-port"].as<int>();
       vizConfig.restApiPort = vm["viz-api-port"].as<int>();
+      vizConfig.bindAddress = vm["viz-bind"].as<std::string>();
+      {
+        std::istringstream origins(vm["viz-allowed-origins"].as<std::string>());
+        std::string origin;
+        while (std::getline(origins, origin, ',')) {
+          if (!origin.empty()) {
+            vizConfig.allowedOrigins.push_back(origin);
+          }
+        }
+      }
+      // The token comes from the environment, not a flag, so it does not show
+      // up in the process list or shell history
+      if (const char* token = std::getenv("PINNACLE_VIZ_TOKEN")) {
+        vizConfig.authToken = token;
+      }
       vizConfig.enableRealTimeUpdates = true;
       vizConfig.dataCollectionIntervalMs = 1000;
 
@@ -696,10 +800,14 @@ int main(int argc, char* argv[]) {
       spdlog::info("Registered {} strategy for visualization",
                    enableML ? "ML-enhanced" : "basic");
 
-      spdlog::info("Visualization dashboard available at:");
-      spdlog::info("  WebSocket: ws://localhost:{}", vizConfig.webSocketPort);
-      spdlog::info("  REST API: http://localhost:{}", vizConfig.restApiPort);
-      spdlog::info("  Dashboard: file://visualization/static/index.html");
+      spdlog::info("Visualization dashboard listening on {}:",
+                   vizConfig.bindAddress);
+      spdlog::info("  WebSocket: ws://{}:{}", vizConfig.bindAddress,
+                   vizConfig.webSocketPort);
+      spdlog::info("  REST API and dashboard: http://{}:{}/",
+                   vizConfig.bindAddress, vizConfig.restApiPort);
+      spdlog::info("  Access token required: {}",
+                   vizConfig.authToken.empty() ? "no" : "yes");
     }
 #endif
 
@@ -721,7 +829,11 @@ int main(int argc, char* argv[]) {
 
       auto& factory =
           pinnacle::exchange::ExchangeConnectorFactory::getInstance();
-      if (!factory.initialize(configPath, masterPassword)) {
+      bool factoryReady = factory.initialize(configPath, masterPassword);
+      // The password is not needed again; don't keep it for the process
+      // lifetime
+      pinnacle::utils::SecureInput::clearSensitiveString(masterPassword);
+      if (!factoryReady) {
         spdlog::error("Failed to initialize exchange connector factory");
         return 1;
       }

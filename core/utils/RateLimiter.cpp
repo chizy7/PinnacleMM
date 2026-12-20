@@ -51,38 +51,101 @@ SlidingWindowRateLimiter::SlidingWindowRateLimiter(
     : m_config(config) {}
 
 RateLimitResult SlidingWindowRateLimiter::checkRequest(const std::string& key) {
-  std::lock_guard<std::mutex> lock(m_mutex);
+  bool limited = false;
+  RateLimitResult result;
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    result = checkLocked(key, false, limited);
+  }
+  if (limited) {
+    reportViolation(key);
+  }
+  return result;
+}
 
-  auto& window = m_windows[key];
+RateLimitResult
+SlidingWindowRateLimiter::checkAndRecord(const std::string& key) {
+  bool limited = false;
+  RateLimitResult result;
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    result = checkLocked(key, true, limited);
+  }
+  if (limited) {
+    reportViolation(key);
+  }
+  return result;
+}
+
+RateLimitResult SlidingWindowRateLimiter::checkLocked(const std::string& key,
+                                                      bool record,
+                                                      bool& newlyLimited) {
+  newlyLimited = false;
+  auto now = std::chrono::steady_clock::now();
+
+  // Don't create state for keys that are only being looked at
+  auto it = m_windows.find(key);
+  if (it == m_windows.end()) {
+    if (!record) {
+      if (m_config.enforceLimit && m_config.maxRequests == 0) {
+        return RateLimitResult(false, 0, m_config.cooldownPeriod,
+                               "Rate limit exceeded");
+      }
+      return RateLimitResult(true, m_config.maxRequests,
+                             std::chrono::milliseconds(0), "");
+    }
+    it = m_windows.emplace(key, RequestWindow{}).first;
+  }
+
+  auto& window = it->second;
   cleanupWindow(window);
 
   // Check if in cooldown period
-  if (isInCooldown(window)) {
-    auto now = std::chrono::steady_clock::now();
+  if (m_config.enforceLimit && isInCooldown(window)) {
     auto retryAfter = std::chrono::duration_cast<std::chrono::milliseconds>(
         window.cooldownUntil - now);
 
     return RateLimitResult(false, 0, retryAfter, "In cooldown period");
   }
 
+  const size_t used = window.requests.size();
+
   // Check rate limit
-  if (!m_config.enforceLimit || window.requests.size() < m_config.maxRequests) {
-    size_t remaining = m_config.maxRequests - window.requests.size() - 1;
+  if (!m_config.enforceLimit || used < m_config.maxRequests) {
+    if (record) {
+      window.requests.push(now);
+      window.lastRequest = now;
+    }
+
+    // Saturating: with enforcement off, `used` can exceed the maximum
+    const size_t usedAfter = used + (record ? 1 : 0);
+    size_t remaining =
+        m_config.maxRequests > usedAfter ? m_config.maxRequests - usedAfter : 0;
     return RateLimitResult(true, remaining, std::chrono::milliseconds(0), "");
   }
 
   // Rate limit exceeded
+  window.lastRequest = now;
   if (m_config.cooldownPeriod.count() > 0) {
-    window.cooldownUntil =
-        std::chrono::steady_clock::now() + m_config.cooldownPeriod;
+    window.cooldownUntil = now + m_config.cooldownPeriod;
+  }
+  newlyLimited = true;
+
+  // Without a cooldown the caller can retry once the oldest request leaves
+  // the window
+  auto retryAfter = m_config.cooldownPeriod;
+  if (retryAfter.count() == 0 && !window.requests.empty()) {
+    retryAfter = std::chrono::duration_cast<std::chrono::milliseconds>(
+        window.requests.front() + m_config.windowSize - now);
   }
 
-  // Log rate limit violation
+  return RateLimitResult(false, 0, retryAfter, "Rate limit exceeded");
+}
+
+void SlidingWindowRateLimiter::reportViolation(const std::string& key) {
+  // Called without m_mutex held: the audit logger does I/O
   AuditLogger::getInstance().logSuspiciousActivity(
       "Rate limit exceeded for key: " + key, "RateLimiter", "medium");
-
-  return RateLimitResult(false, 0, m_config.cooldownPeriod,
-                         "Rate limit exceeded");
 }
 
 void SlidingWindowRateLimiter::recordRequest(const std::string& key) {
@@ -113,7 +176,7 @@ void SlidingWindowRateLimiter::cleanup() {
   auto cutoff = now - m_config.windowSize - m_config.cooldownPeriod;
 
   for (auto it = m_windows.begin(); it != m_windows.end();) {
-    if (it->second.lastRequest < cutoff) {
+    if (it->second.lastRequest < cutoff && it->second.cooldownUntil < now) {
       it = m_windows.erase(it);
     } else {
       cleanupWindow(it->second);
@@ -146,7 +209,12 @@ RateLimiter& RateLimiter::getInstance() {
   return instance;
 }
 
+RateLimiter::RateLimiter() { initializeDefaults(); }
+
 void RateLimiter::initialize() {
+  // Defaults are installed when the singleton is created, so a caller that
+  // never calls initialize() is still rate limited. Calling it again restores
+  // the defaults.
   initializeDefaults();
   spdlog::info("Rate limiter initialized with default configurations");
 }
@@ -157,8 +225,8 @@ void RateLimiter::addRateLimit(const std::string& category,
 
   m_limiters[category] = std::make_unique<SlidingWindowRateLimiter>(config);
 
-  spdlog::info("Added rate limit for category '{}': {} requests per {}ms",
-               category, config.maxRequests, config.windowSize.count());
+  spdlog::debug("Added rate limit for category '{}': {} requests per {}ms",
+                category, config.maxRequests, config.windowSize.count());
 }
 
 RateLimitResult RateLimiter::checkRequest(const std::string& category,
@@ -201,12 +269,25 @@ RateLimitResult RateLimiter::checkAndRecord(const std::string& category,
                            "Rate limiting disabled");
   }
 
-  auto result = checkRequest(category, key);
-  if (result.allowed) {
-    recordRequest(category, key);
+  // Bound memory: keys (e.g. client addresses) are otherwise kept forever
+  if (m_callsSinceCleanup.fetch_add(1, std::memory_order_relaxed) >=
+      CLEANUP_INTERVAL_CALLS) {
+    m_callsSinceCleanup.store(0, std::memory_order_relaxed);
+    performCleanup();
   }
 
-  return result;
+  std::lock_guard<std::mutex> lock(m_mutex);
+
+  auto it = m_limiters.find(category);
+  if (it == m_limiters.end()) {
+    spdlog::warn("No rate limiter configured for category: {}", category);
+    return RateLimitResult(true, SIZE_MAX, std::chrono::milliseconds(0),
+                           "No rate limit configured");
+  }
+
+  // Check and record under one lock, so concurrent callers cannot all pass
+  // the check before any of them is counted
+  return it->second->checkAndRecord(key);
 }
 
 void RateLimiter::reset(const std::string& category, const std::string& key) {

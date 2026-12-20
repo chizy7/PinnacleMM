@@ -1,6 +1,8 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <queue>
@@ -108,6 +110,14 @@ public:
   void recordRequest(const std::string& key);
 
   /**
+   * @brief Check a request and, if allowed, record it, atomically
+   *
+   * @param key Identifier for the rate limited entity
+   * @return Rate limit result
+   */
+  RateLimitResult checkAndRecord(const std::string& key);
+
+  /**
    * @brief Reset rate limit for a key
    *
    * @param key Identifier to reset
@@ -130,6 +140,9 @@ private:
   std::unordered_map<std::string, RequestWindow> m_windows;
   mutable std::mutex m_mutex;
 
+  RateLimitResult checkLocked(const std::string& key, bool record,
+                              bool& newlyLimited);
+  void reportViolation(const std::string& key);
   void cleanupWindow(RequestWindow& window);
   bool isInCooldown(const RequestWindow& window);
 };
@@ -199,14 +212,14 @@ public:
    *
    * @param enabled Whether to enable rate limiting
    */
-  void setEnabled(bool enabled) { m_enabled = enabled; }
+  void setEnabled(bool enabled) { m_enabled.store(enabled); }
 
   /**
    * @brief Check if rate limiting is enabled
    *
    * @return true if enabled
    */
-  bool isEnabled() const { return m_enabled; }
+  bool isEnabled() const { return m_enabled.load(); }
 
   /**
    * @brief Perform cleanup of old entries
@@ -214,12 +227,15 @@ public:
   void performCleanup();
 
 private:
-  RateLimiter() = default;
+  RateLimiter();
+
+  static constexpr uint64_t CLEANUP_INTERVAL_CALLS = 4096;
+  std::atomic<uint64_t> m_callsSinceCleanup{0};
 
   std::unordered_map<std::string, std::unique_ptr<SlidingWindowRateLimiter>>
       m_limiters;
   mutable std::mutex m_mutex;
-  bool m_enabled = true;
+  std::atomic<bool> m_enabled{true};
 
   /**
    * @brief Initialize default rate limit configurations

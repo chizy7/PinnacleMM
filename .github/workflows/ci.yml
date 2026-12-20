@@ -50,6 +50,9 @@ jobs:
         ./execution_tests
         ./fix_basic_test
         ./routing_test
+        ./security_tests
+        ./certificate_pinner_tests
+        ./web_server_tests
 
     - name: Run Performance Benchmarks (Release only)
       if: matrix.build_type == 'Release'
@@ -65,8 +68,15 @@ jobs:
     - name: Test Credential Setup
       run: |
         cd build
-        echo "test123" | ./pinnaclemm --setup-credentials
+        # Throwaway password for an empty store; setup enforces password
+        # strength, and the store must come out owner-only (0600).
+        echo "Ci-Thr0waway-Passw0rd!" | ./pinnaclemm --setup-credentials
         ls -la ../config/secure_config.json
+        test "$(stat -c '%a' ../config/secure_config.json 2>/dev/null || stat -f '%Lp' ../config/secure_config.json)" = "600"
+        # A weak master password must be refused
+        if echo "test123" | ./pinnaclemm --setup-credentials; then
+          echo "weak master password was accepted" && exit 1
+        fi
 
     - name: Upload build artifacts
       if: matrix.build_type == 'Release'
@@ -141,7 +151,7 @@ jobs:
 
     - name: Test Docker image - Credential setup
       run: |
-        docker run --rm -i pinnaclemm:test --setup-credentials <<< "test123"
+        docker run --rm -i pinnaclemm:test --setup-credentials <<< "Ci-Thr0waway-Passw0rd!"
 
     - name: Export Docker image for release
       if: github.ref == 'refs/heads/main'

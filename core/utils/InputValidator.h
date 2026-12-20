@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <limits>
 #include <regex>
 #include <stdexcept>
@@ -63,9 +64,13 @@ public:
   // JSON validation
   static ValidationResult validateJson(const std::string& jsonStr);
 
-  // File path validation
-  static ValidationResult validateFilePath(const std::string& path);
-  static ValidationResult validateConfigPath(const std::string& path);
+  // File path validation. Relative and absolute paths are both accepted.
+  // ".." components are rejected unless allowParentRefs is set, which is only
+  // appropriate for paths supplied by the operator (e.g. the command line).
+  static ValidationResult validateFilePath(const std::string& path,
+                                           bool allowParentRefs = false);
+  static ValidationResult validateConfigPath(const std::string& path,
+                                             bool allowParentRefs = false);
 
   // Sanitization functions
   static std::string sanitizeString(const std::string& input);
@@ -88,7 +93,6 @@ private:
   // Security patterns
   static const std::vector<std::regex> SQL_INJECTION_PATTERNS;
   static const std::vector<std::regex> XSS_PATTERNS;
-  static const std::vector<std::regex> PATH_TRAVERSAL_PATTERNS;
 };
 
 /**

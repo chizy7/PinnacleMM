@@ -234,7 +234,7 @@ public:
 The WebSocket implementation handles real-time data streams from exchanges with comprehensive security:
 
 1. **Core Connection**: Uses Boost.Beast WebSocket with SSL/TLS for secure connections
-2. **Certificate Pinning**: SSL certificate validation to prevent man-in-the-middle attacks
+2. **TLS Verification**: Certificate chain and hostname validation on every connection, with optional public-key pinning
 3. **Message Processing**: Processes JSON messages from exchanges with input validation
 4. **Reconnection Logic**: Automatically reconnects on disconnection with security checks
 5. **Rate Limiting**: Multi-strategy rate limiting (sliding window, token bucket) to prevent abuse
@@ -499,14 +499,14 @@ The exchange connector system implements comprehensive security measures:
 
 ### Credential Security
 
-- **Enhanced Encryption**: AES-256-CBC with unique salt generation + 100,000 PBKDF2 iterations
+- **Enhanced Encryption**: AES-256-GCM (authenticated) with unique salt generation + 600,000 PBKDF2 iterations
 - **Secure Input**: Cross-platform password masking preventing credential exposure
 - **Memory Safety**: Volatile memory clearing after use to prevent credential leakage
 - **Access Control**: Master password authentication required for all credential operations
 
 ### Network Security
 
-- **Certificate Pinning**: SSL certificate validation for all WebSocket connections
+- **TLS Verification**: Certificate chain and hostname validation for all WebSocket connections; optional public-key pinning via `config/certificate_pins.json`
 - **Input Validation**: Comprehensive validation of all incoming market data and messages
 - **Rate Limiting**: Multi-strategy rate limiting to prevent API abuse and DoS attacks
 - **Connection Monitoring**: Real-time monitoring of connection health and security events
@@ -521,7 +521,7 @@ The exchange connector system implements comprehensive security measures:
 ### Threat Protection
 
 - **Injection Prevention**: All JSON message parsing protected against injection attacks
-- **Man-in-the-Middle Protection**: Certificate pinning prevents MITM attacks
+- **Man-in-the-Middle Protection**: Hostname-verified TLS, plus optional certificate pinning
 - **Replay Attack Prevention**: Timestamp validation and nonce generation
 - **Data Tampering Detection**: Message integrity validation using checksums
 
@@ -561,7 +561,7 @@ Planned improvements to the exchange connector system:
    - **"Key derivation failed"**: Config file may be corrupted; delete and recreate credentials
 
 4. **Security Issues**
-   - **Certificate validation errors**: Certificate pinning may be blocking connection; check audit logs
+   - **Certificate validation errors**: See the troubleshooting section of `docs/security/CERTIFICATE_PINNING.md`
    - **Rate limit exceeded**: Wait for cooldown period or check rate limiting configuration
    - **Input validation failures**: Check audit logs for injection attempt details
    - **Authentication failures**: Check master password and credential integrity

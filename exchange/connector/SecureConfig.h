@@ -16,6 +16,10 @@ namespace utils {
  *
  * This class provides encrypted storage for API keys and other sensitive data
  * with secure memory handling to minimize exposure of credentials in memory.
+ *
+ * Files are encrypted with AES-256-GCM under a key derived from the master
+ * password (PBKDF2-HMAC-SHA256), written atomically and readable by the owner
+ * only. Files in the older AES-256-CBC format can still be read.
  */
 class SecureConfig {
 public:
@@ -93,6 +97,23 @@ public:
    */
   bool isModified() const;
 
+  /**
+   * @brief Whether the last loaded file used the legacy AES-256-CBC format
+   *
+   * Legacy files have no integrity protection. Saving rewrites the store in
+   * the current authenticated (AES-256-GCM) format.
+   *
+   * @return true if the loaded file should be re-saved to upgrade it
+   */
+  bool isLegacyFormat() const;
+
+  /**
+   * @brief Overwrite a string's contents with zeros, then clear it
+   *
+   * @param value String holding sensitive data
+   */
+  static void secureWipe(std::string& value);
+
 private:
   // Struct representing a secure entry
   struct SecureEntry {
@@ -106,34 +127,11 @@ private:
   // Track modification state
   bool m_modified;
 
+  // True when the last loaded file used the legacy (unauthenticated) format
+  bool m_legacyFormat;
+
   // Thread safety
   mutable std::mutex m_mutex;
-
-  // Encryption/Decryption helpers
-  std::string encryptValue(const std::string& value,
-                           const std::string& password,
-                           const std::vector<unsigned char>& salt) const;
-  std::string decryptValue(const std::string& encryptedValue,
-                           const std::string& password,
-                           const std::vector<unsigned char>& salt) const;
-
-  // File format helpers
-  bool writeEncryptedJson(const std::string& filename,
-                          const std::string& encryptedData,
-                          const std::vector<unsigned char>& salt) const;
-  std::optional<std::pair<std::string, std::vector<unsigned char>>>
-  readEncryptedJson(const std::string& filename) const;
-
-  // Generate secure encryption key from password
-  std::vector<unsigned char>
-  deriveKeyFromPassword(const std::string& password,
-                        const std::vector<unsigned char>& salt) const;
-
-  // Generate random salt
-  std::vector<unsigned char> generateSalt() const;
-
-  // Secure memory clearing
-  void secureMemzero(void* ptr, size_t len) const;
 };
 
 /**

@@ -1,4 +1,5 @@
 #include "WebSocketMarketDataFeed.h"
+#include "../../core/utils/CertificatePinner.h"
 #include <boost/asio/connect.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/ssl.hpp>
@@ -121,11 +122,22 @@ WebSocketMarketDataFeed::WebSocketMarketDataFeed(
   // Initialize exchange-specific settings
   initExchangeSpecifics();
 
-  // Initialize SSL context
+  // Initialize SSL context: TLS 1.2 or newer, peer certificate required and
+  // validated against the system trust store. The hostname check is added per
+  // connection in connectWebSocket().
   m_ssl_context = std::make_shared<boost::asio::ssl::context>(
-      boost::asio::ssl::context::tlsv12_client);
+      boost::asio::ssl::context::tls_client);
+  m_ssl_context->set_options(boost::asio::ssl::context::default_workarounds |
+                             boost::asio::ssl::context::no_sslv2 |
+                             boost::asio::ssl::context::no_sslv3 |
+                             boost::asio::ssl::context::no_tlsv1 |
+                             boost::asio::ssl::context::no_tlsv1_1);
   m_ssl_context->set_default_verify_paths();
-  m_ssl_context->set_verify_mode(boost::asio::ssl::verify_peer);
+  m_ssl_context->set_verify_mode(boost::asio::ssl::verify_peer |
+                                 boost::asio::ssl::verify_fail_if_no_peer_cert);
+
+  // Certificate pinner (no pins until loadCertificatePins() is called)
+  m_certificatePinner = std::make_shared<utils::CertificatePinner>();
 
   // Initialize WebSocket client
   initialize();
@@ -247,9 +259,14 @@ void WebSocketMarketDataFeed::connectWebSocket() {
   // Create WebSocket stream
   tcp::resolver resolver(*m_io_context);
 
-  // Parse endpoint
+  // Parse endpoint. Only TLS endpoints are accepted: credentials (JWT) are
+  // sent over this connection.
   std::string host, port = "443", path = "/";
-  if (m_endpoint.find("wss://") == 0) {
+  if (m_endpoint.rfind("wss://", 0) != 0) {
+    throw std::runtime_error("Unsupported endpoint (only wss:// is allowed): " +
+                             m_endpoint);
+  }
+  {
     std::string temp = m_endpoint.substr(6); // Remove "wss://"
     auto pathPos = temp.find('/');
     if (pathPos != std::string::npos) {
@@ -258,6 +275,15 @@ void WebSocketMarketDataFeed::connectWebSocket() {
     } else {
       host = temp;
     }
+
+    auto portPos = host.rfind(':');
+    if (portPos != std::string::npos) {
+      port = host.substr(portPos + 1);
+      host = host.substr(0, portPos);
+    }
+  }
+  if (host.empty() || port.empty()) {
+    throw std::runtime_error("Invalid WebSocket endpoint: " + m_endpoint);
   }
 
   spdlog::info("Connecting to host: {}, port: {}, path: {}", host, port, path);
@@ -287,6 +313,13 @@ void WebSocketMarketDataFeed::connectWebSocket() {
     throw std::runtime_error("Failed to set SNI hostname");
   }
 
+  // Require the certificate to be issued for this host. Without this a
+  // certificate that chains to any trusted CA, for any domain, is accepted.
+  ssl_stream->set_verify_mode(boost::asio::ssl::verify_peer |
+                              boost::asio::ssl::verify_fail_if_no_peer_cert);
+  ssl_stream->set_verify_callback(
+      boost::asio::ssl::host_name_verification(host));
+
   // Perform SSL handshake
   boost::system::error_code ssl_ec;
   ssl_stream->handshake(boost::asio::ssl::stream_base::client, ssl_ec);
@@ -295,28 +328,77 @@ void WebSocketMarketDataFeed::connectWebSocket() {
   }
   spdlog::info("SSL handshake completed");
 
-  // Create WebSocket stream
-  m_websocket = std::make_unique<websocket_stream>(std::move(*ssl_stream));
+  // Public-key pinning (only for hosts that have pins configured). Checked
+  // before anything is sent on the connection.
+  verifyPinnedCertificates(host, ssl_stream->native_handle());
+
+  // Create WebSocket stream. It is only published to m_websocket once the
+  // handshake has completed: the processing thread starts reading as soon as
+  // m_websocket is set, and a read racing the handshake corrupts it.
+  auto websocket = std::make_unique<websocket_stream>(std::move(*ssl_stream));
 
   // Set WebSocket options
-  m_websocket->set_option(boost::beast::websocket::stream_base::decorator(
+  websocket->set_option(boost::beast::websocket::stream_base::decorator(
       [](boost::beast::websocket::request_type& req) {
         req.set(boost::beast::http::field::user_agent, "PinnacleMM/1.0");
       }));
 
   // Perform WebSocket handshake
   boost::beast::error_code ws_ec;
-  m_websocket->handshake(host, path, ws_ec);
+  websocket->handshake(host, path, ws_ec);
   if (ws_ec) {
     throw std::runtime_error("WebSocket handshake failed: " + ws_ec.message());
   }
   spdlog::info("WebSocket handshake completed");
+
+  m_websocket = std::move(websocket);
 
   // Send pending subscriptions
   for (const auto& symbol : m_pendingSubscriptions) {
     sendSubscriptionInternal(symbol);
   }
   m_pendingSubscriptions.clear();
+}
+
+void WebSocketMarketDataFeed::verifyPinnedCertificates(const std::string& host,
+                                                       SSL* ssl) {
+  if (!m_certificatePinner || !m_certificatePinner->isEnabled() ||
+      !m_certificatePinner->hasPins(host)) {
+    return;
+  }
+
+  // Prefer the chain OpenSSL actually verified (includes the trust anchor, so
+  // an intermediate or root key can be pinned); fall back to what the peer
+  // sent.
+  std::vector<X509*> chain;
+  STACK_OF(X509)* certs = SSL_get0_verified_chain(ssl);
+  if (!certs || sk_X509_num(certs) == 0) {
+    certs = SSL_get_peer_cert_chain(ssl);
+  }
+  if (certs) {
+    for (int i = 0; i < sk_X509_num(certs); ++i) {
+      chain.push_back(sk_X509_value(certs, i));
+    }
+  }
+
+  if (!m_certificatePinner->verifyChain(host, chain)) {
+    throw std::runtime_error("Certificate pin verification failed for " + host);
+  }
+  spdlog::info("Certificate pin verified for {}", host);
+}
+
+bool WebSocketMarketDataFeed::loadCertificatePins(const std::string& path) {
+  if (m_isRunning.load(std::memory_order_acquire)) {
+    spdlog::error("Cannot load certificate pins while the feed is running");
+    return false;
+  }
+
+  auto pinner = std::make_shared<utils::CertificatePinner>();
+  if (!pinner->loadPinsFromFile(path)) {
+    return false;
+  }
+  m_certificatePinner = pinner;
+  return true;
 }
 
 void WebSocketMarketDataFeed::disconnectWebSocket() {
@@ -387,11 +469,10 @@ void WebSocketMarketDataFeed::onError(const std::string& error) {
 
 void WebSocketMarketDataFeed::onMessage(const std::string& message) {
   try {
-    // Always log full message at info level for debugging Coinbase issue
-    spdlog::info("WebSocket received message (length: {}): {}",
-                 message.length(), message);
-
-    spdlog::debug("Received message: {}",
+    // Payloads are only logged truncated and at debug level: full market
+    // data at info level floods the log and may carry account data on
+    // authenticated channels.
+    spdlog::debug("Received message (length: {}): {}", message.length(),
                   message.substr(0, 200) +
                       (message.length() > 200 ? "..." : ""));
     parseMessage(message);
@@ -427,8 +508,9 @@ bool WebSocketMarketDataFeed::sendSubscriptionInternal(
 
       std::string subscriptionMessage =
           createSubscriptionMessage(symbol, channel, requiresAuth);
-      spdlog::info("Sending {} subscription for {} (auth: {}): {}", channel,
-                   symbol, requiresAuth, subscriptionMessage);
+      // Never log the subscription body: it carries the signed JWT.
+      spdlog::info("Sending {} subscription for {} (auth: {})", channel, symbol,
+                   requiresAuth);
 
       boost::beast::error_code ec;
       m_websocket->write(boost::asio::buffer(subscriptionMessage), ec);

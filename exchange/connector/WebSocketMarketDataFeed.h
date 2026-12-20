@@ -18,6 +18,9 @@
 #include <unordered_map>
 
 namespace pinnacle {
+namespace utils {
+class CertificatePinner;
+}
 namespace exchange {
 
 /**
@@ -102,6 +105,17 @@ public:
    */
   void setJsonLogger(std::shared_ptr<utils::JsonLogger> jsonLogger);
 
+  /**
+   * @brief Load public-key pins for the exchange endpoints
+   *
+   * Must be called before start(). Hosts without pins are still protected by
+   * certificate chain and hostname verification.
+   *
+   * @param path Path to a certificate pin configuration file
+   * @return true if the file was loaded; on failure the previous pins are kept
+   */
+  bool loadCertificatePins(const std::string& path);
+
 private:
   // Exchange information
   Exchange m_exchange;
@@ -123,6 +137,7 @@ private:
 
   std::unique_ptr<websocket_stream> m_websocket;
   context_ptr m_ssl_context;
+  std::shared_ptr<utils::CertificatePinner> m_certificatePinner;
 
   // Connection state
   std::atomic<bool> m_isRunning{false};
@@ -158,6 +173,7 @@ private:
   void connectWithRetry();
   void disconnectWebSocket();
   void processMessages();
+  void verifyPinnedCertificates(const std::string& host, SSL* ssl);
 
   // Event handlers
   void onConnect();
