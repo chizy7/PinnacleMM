@@ -197,7 +197,7 @@ The DPDK integration will be revisited when appropriate hardware and environment
 
 The persistence system now includes enhanced secure credential storage:
 
-- **Enhanced Encryption**: API credentials stored with AES-256-CBC + unique salt generation + 100,000 PBKDF2 iterations
+- **Enhanced Encryption**: API credentials stored with AES-256-GCM (authenticated) + unique salt generation + 600,000 PBKDF2 iterations
 - **File Location**: `secure_config.json` in the data directory
 - **Access Control**: Master password required for decryption with secure input masking
 - **Input Validation**: All credential inputs validated before encryption to prevent injection attacks
@@ -221,7 +221,7 @@ With live Coinbase connectivity, the persistence system handles:
 - **Monitoring**: Comprehensive audit logging of all file access and decryption attempts
 - **Rotation**: Periodic credential rotation with automated persistence updates and new salt generation
 - **Rate Limiting**: API access rate limiting to prevent brute force attacks
-- **Certificate Validation**: SSL certificate pinning for all WebSocket connections
+- **Certificate Validation**: TLS chain and hostname verification for all WebSocket connections; optional public-key pinning
 - **Input Sanitization**: All user inputs validated and sanitized before persistence
 - **Memory Protection**: Sensitive data cleared from memory using secure erasure techniques
 

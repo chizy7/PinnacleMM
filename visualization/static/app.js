@@ -97,8 +97,20 @@ class PinnacleDashboard {
         this.isConnecting = true;
         this.updateConnectionStatus('connecting', 'Connecting...');
 
-        const wsHost = document.getElementById('ws-host')?.value || 'localhost:8080';
-        const wsUrl = `ws://${wsHost}`;
+        // Default to the host the dashboard was loaded from, so it also works
+        // when the server is reached by another name or address
+        const defaultHost = `${window.location.hostname || 'localhost'}:8080`;
+        // The settings field is empty unless the user typed an override, so
+        // a dashboard opened from another machine connects back to the server
+        // it was loaded from (and never sends the token to the viewer's own
+        // localhost).
+        const wsHost = document.getElementById('ws-host')?.value.trim() || defaultHost;
+        // Optional access token (server started with PINNACLE_VIZ_TOKEN):
+        // open the dashboard as http://host:8081/?token=...
+        const token = new URLSearchParams(window.location.search).get('token');
+        const wsUrl = token
+            ? `ws://${wsHost}/?token=${encodeURIComponent(token)}`
+            : `ws://${wsHost}`;
 
         try {
             this.ws = new WebSocket(wsUrl);

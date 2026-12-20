@@ -1,10 +1,13 @@
 #include "../../core/utils/CertificatePinner.h"
 #include <arpa/inet.h>
+#include <fstream>
 #include <gtest/gtest.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <openssl/bio.h>
+#include <openssl/evp.h>
 #include <openssl/pem.h>
+#include <openssl/rsa.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <sys/socket.h>
@@ -19,6 +22,45 @@ protected:
   void TearDown() override { pinner.reset(); }
 
   std::shared_ptr<CertificatePinner> pinner;
+
+  // Self-signed certificate with a fresh key, for tests that must not depend
+  // on the network
+  static X509* makeCertificate() {
+    // EVP_PKEY_CTX key generation: also available before OpenSSL 3.0
+    EVP_PKEY* key = nullptr;
+    EVP_PKEY_CTX* keyCtx = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
+    if (keyCtx) {
+      if (EVP_PKEY_keygen_init(keyCtx) <= 0 ||
+          EVP_PKEY_CTX_set_rsa_keygen_bits(keyCtx, 2048) <= 0 ||
+          EVP_PKEY_keygen(keyCtx, &key) <= 0) {
+        key = nullptr;
+      }
+      EVP_PKEY_CTX_free(keyCtx);
+    }
+    if (!key) {
+      return nullptr;
+    }
+
+    X509* cert = X509_new();
+    ASN1_INTEGER_set(X509_get_serialNumber(cert), 1);
+    X509_gmtime_adj(X509_getm_notBefore(cert), 0);
+    X509_gmtime_adj(X509_getm_notAfter(cert), 3600);
+    X509_set_pubkey(cert, key);
+
+    // Build the name separately: newer OpenSSL returns the certificate's own
+    // subject name as const
+    X509_NAME* name = X509_NAME_new();
+    X509_NAME_add_entry_by_txt(
+        name, "CN", MBSTRING_ASC,
+        reinterpret_cast<const unsigned char*>("pin.test.invalid"), -1, -1, 0);
+    X509_set_subject_name(cert, name);
+    X509_set_issuer_name(cert, name);
+    X509_NAME_free(name);
+    X509_sign(cert, key, EVP_sha256());
+
+    EVP_PKEY_free(key);
+    return cert;
+  }
 
   // Helper to connect and get certificate from a real endpoint
   X509* fetchCertificate(const std::string& hostname, int port = 443) {
@@ -100,26 +142,190 @@ protected:
   }
 };
 
-TEST_F(CertificatePinnerTest, InitializeDefaultPins) {
-  // Should have default pins configured
+TEST_F(CertificatePinnerTest, StartsEnabledWithNoBuiltInPins) {
   EXPECT_TRUE(pinner->isEnabled());
+
+  // Built-in leaf pins go stale every few months, so none are shipped
+  EXPECT_FALSE(pinner->hasPins("advanced-trade-ws.coinbase.com"));
+  EXPECT_FALSE(pinner->hasPins("ws-feed.exchange.coinbase.com"));
 }
 
-TEST_F(CertificatePinnerTest, AddAndVerifyPin) {
-  // Add a test pin
-  pinner->addPin("test.example.com", "testpin123==", true);
+TEST_F(CertificatePinnerTest, HostWithoutPinsIsNotBlocked) {
+  X509* cert = makeCertificate();
+  ASSERT_NE(cert, nullptr);
 
-  // This will pass because we don't have a real certificate to test against
-  // Just verify the pin was added
-  SUCCEED();
+  EXPECT_TRUE(pinner->verifyCertificate("unpinned.example.com", cert));
+  EXPECT_TRUE(pinner->verifyCertificate("unpinned.example.com", nullptr));
+
+  X509_free(cert);
 }
 
-TEST_F(CertificatePinnerTest, CoinbaseRealCertificateValidation) {
-  std::cout << "\n=== Testing Real Coinbase Certificate Pinning ===\n"
-            << std::endl;
+TEST_F(CertificatePinnerTest, MatchingPinIsAccepted) {
+  X509* cert = makeCertificate();
+  ASSERT_NE(cert, nullptr);
 
-  // Try to fetch the real certificate from Coinbase
-  X509* cert = fetchCertificate("ws-feed.exchange.coinbase.com", 443);
+  std::string fingerprint = CertificatePinner::getCertificateFingerprint(cert);
+  ASSERT_FALSE(fingerprint.empty());
+  // Base64 of a SHA-256 digest
+  EXPECT_EQ(fingerprint.size(), 44u);
+
+  pinner->addPin("pin.test.invalid", fingerprint, true);
+  EXPECT_TRUE(pinner->hasPins("pin.test.invalid"));
+  EXPECT_TRUE(pinner->verifyCertificate("pin.test.invalid", cert));
+
+  X509_free(cert);
+}
+
+TEST_F(CertificatePinnerTest, MismatchedPinIsRejectedWhenEnforced) {
+  X509* pinned = makeCertificate();
+  X509* presented = makeCertificate();
+  ASSERT_NE(pinned, nullptr);
+  ASSERT_NE(presented, nullptr);
+
+  pinner->addPin("pin.test.invalid",
+                 CertificatePinner::getCertificateFingerprint(pinned), true);
+
+  EXPECT_FALSE(pinner->verifyCertificate("pin.test.invalid", presented));
+
+  X509_free(pinned);
+  X509_free(presented);
+}
+
+TEST_F(CertificatePinnerTest, MissingCertificateFailsWhenHostIsPinned) {
+  X509* cert = makeCertificate();
+  ASSERT_NE(cert, nullptr);
+  pinner->addPin("pin.test.invalid",
+                 CertificatePinner::getCertificateFingerprint(cert), true);
+  X509_free(cert);
+
+  EXPECT_FALSE(pinner->verifyCertificate("pin.test.invalid", nullptr));
+  EXPECT_FALSE(pinner->verifyChain("pin.test.invalid", {}));
+}
+
+TEST_F(CertificatePinnerTest, AnyCertificateInChainMaySatisfyThePin) {
+  X509* leaf = makeCertificate();
+  X509* issuer = makeCertificate();
+  X509* other = makeCertificate();
+  ASSERT_NE(leaf, nullptr);
+  ASSERT_NE(issuer, nullptr);
+  ASSERT_NE(other, nullptr);
+
+  // Pin the issuer key only: a rotated leaf still verifies
+  pinner->addPin("pin.test.invalid",
+                 CertificatePinner::getCertificateFingerprint(issuer), true);
+
+  EXPECT_TRUE(pinner->verifyChain("pin.test.invalid", {leaf, issuer}));
+  EXPECT_FALSE(pinner->verifyChain("pin.test.invalid", {leaf, other}));
+
+  X509_free(leaf);
+  X509_free(issuer);
+  X509_free(other);
+}
+
+TEST_F(CertificatePinnerTest, UnenforcedMismatchIsReportedButAllowed) {
+  X509* pinned = makeCertificate();
+  X509* presented = makeCertificate();
+  ASSERT_NE(pinned, nullptr);
+  ASSERT_NE(presented, nullptr);
+
+  pinner->addPin("report-only.test.invalid",
+                 CertificatePinner::getCertificateFingerprint(pinned), false);
+  EXPECT_TRUE(pinner->verifyCertificate("report-only.test.invalid", presented));
+
+  X509_free(pinned);
+  X509_free(presented);
+}
+
+TEST_F(CertificatePinnerTest, DisabledPinnerAllowsAll) {
+  X509* pinned = makeCertificate();
+  X509* presented = makeCertificate();
+  ASSERT_NE(pinned, nullptr);
+  ASSERT_NE(presented, nullptr);
+
+  pinner->addPin("pin.test.invalid",
+                 CertificatePinner::getCertificateFingerprint(pinned), true);
+  ASSERT_FALSE(pinner->verifyCertificate("pin.test.invalid", presented));
+
+  pinner->setEnabled(false);
+  EXPECT_FALSE(pinner->isEnabled());
+  EXPECT_TRUE(pinner->verifyCertificate("pin.test.invalid", presented));
+
+  X509_free(pinned);
+  X509_free(presented);
+}
+
+TEST_F(CertificatePinnerTest, PinsRoundTripThroughConfigFile) {
+  X509* cert = makeCertificate();
+  ASSERT_NE(cert, nullptr);
+  std::string fingerprint = CertificatePinner::getCertificateFingerprint(cert);
+
+  std::string path = ::testing::TempDir() + "pinnacle_pins_test.json";
+  pinner->addPin("pin.test.invalid", fingerprint, true);
+  ASSERT_TRUE(pinner->savePinsToFile(path));
+
+  CertificatePinner loaded;
+  ASSERT_TRUE(loaded.loadPinsFromFile(path));
+  EXPECT_TRUE(loaded.hasPins("pin.test.invalid"));
+  EXPECT_TRUE(loaded.verifyCertificate("pin.test.invalid", cert));
+
+  // A file that is not a pin configuration is an error, not "no pins"
+  {
+    std::ofstream out(path, std::ios::trunc);
+    out << "{\"something\": 1}";
+  }
+  CertificatePinner invalid;
+  EXPECT_FALSE(invalid.loadPinsFromFile(path));
+  EXPECT_FALSE(invalid.loadPinsFromFile(path + ".missing"));
+
+  // A host entry that cannot be understood fails the whole load instead of
+  // being skipped (which would leave that host unpinned without warning)
+  const std::string good = "\"" + fingerprint + "\"";
+  const std::vector<std::string> malformed = {
+      R"({"certificate_pins":{"pin.test.invalid":{"pins":"bad"}}})",
+      R"({"certificate_pins":{"pin.test.invalid":{"pins":[]}}})",
+      R"({"certificate_pins":{"pin.test.invalid":{"pins":[42]}}})",
+      R"({"certificate_pins":{"pin.test.invalid":{"pins":["not-a-hash"]}}})",
+      R"({"certificate_pins":{"pin.test.invalid":"bad"}})",
+      R"({"certificate_pins":{"pin.test.invalid":{"pins":[)" + good +
+          R"(],"enforce":"yes"}}})",
+      R"({"enabled":"no","certificate_pins":{"pin.test.invalid":{"pins":[)" +
+          good + R"(]}}})",
+      // One good host does not excuse a bad one
+      R"({"certificate_pins":{"a.test.invalid":{"pins":[)" + good +
+          R"(]},"b.test.invalid":{"pins":"bad"}}})",
+  };
+  for (const auto& content : malformed) {
+    {
+      std::ofstream out(path, std::ios::trunc);
+      out << content;
+    }
+    CertificatePinner strict;
+    EXPECT_FALSE(strict.loadPinsFromFile(path)) << content;
+    EXPECT_FALSE(strict.hasPins("a.test.invalid")) << content;
+  }
+
+  // Deliberately switched off, or report-only, is still a valid file
+  {
+    std::ofstream out(path, std::ios::trunc);
+    out << R"({"enabled":false,"certificate_pins":{"pin.test.invalid":{"pins":[)"
+        << good << R"(],"enforce":false}}})";
+  }
+  CertificatePinner disabled;
+  EXPECT_TRUE(disabled.loadPinsFromFile(path));
+  EXPECT_FALSE(disabled.isEnabled());
+  EXPECT_TRUE(disabled.hasPins("pin.test.invalid"));
+
+  std::remove(path.c_str());
+  X509_free(cert);
+}
+
+TEST_F(CertificatePinnerTest, NullCertificateHasNoFingerprint) {
+  EXPECT_TRUE(CertificatePinner::getCertificateFingerprint(nullptr).empty());
+}
+
+// Network-dependent: skipped when the endpoint cannot be reached
+TEST_F(CertificatePinnerTest, RealEndpointCertificateCanBePinned) {
+  X509* cert = fetchCertificate("advanced-trade-ws.coinbase.com", 443);
 
   if (!cert) {
     GTEST_SKIP() << "Could not connect to Coinbase (network issue or endpoint "
@@ -127,88 +333,18 @@ TEST_F(CertificatePinnerTest, CoinbaseRealCertificateValidation) {
     return;
   }
 
-  // Verify the certificate against our pinned values
-  bool verified =
-      pinner->verifyCertificate("ws-feed.exchange.coinbase.com", cert);
-
-  // Get the actual fingerprint for debugging
-  std::string actualPin = CertificatePinner::getCertificateFingerprint(cert);
-  std::cout << "Actual certificate pin: " << actualPin << std::endl;
-
-  // Verify certificate details
-  char* subjectName =
-      X509_NAME_oneline(X509_get_subject_name(cert), nullptr, 0);
-  char* issuerName = X509_NAME_oneline(X509_get_issuer_name(cert), nullptr, 0);
-
-  std::cout << "Certificate Subject: " << (subjectName ? subjectName : "N/A")
-            << std::endl;
-  std::cout << "Certificate Issuer: " << (issuerName ? issuerName : "N/A")
-            << std::endl;
-
-  if (subjectName)
-    OPENSSL_free(subjectName);
-  if (issuerName)
-    OPENSSL_free(issuerName);
-
-  // Clean up
-  X509_free(cert);
-
-  // The verification should succeed with our configured pins
-  EXPECT_TRUE(verified)
-      << "Certificate pinning failed for ws-feed.exchange.coinbase.com";
-  std::cout << "\n=== Certificate Pinning Test PASSED ===\n" << std::endl;
-}
-
-TEST_F(CertificatePinnerTest, InvalidCertificateShouldFail) {
-  std::cout << "\n=== Testing Invalid Certificate Rejection ===\n" << std::endl;
-
-  // Create a pinner with a specific pin for a test domain
-  auto testPinner = std::make_shared<CertificatePinner>();
-  testPinner->addPin("test.invalid.domain",
-                     "wrongpin12345678901234567890123=", true);
-
-  // Try to fetch a real certificate from Coinbase
-  X509* cert = fetchCertificate("ws-feed.exchange.coinbase.com", 443);
-
-  if (!cert) {
-    GTEST_SKIP() << "Could not connect to Coinbase for negative test";
-    return;
-  }
-
-  // This should fail because we're testing with a wrong pin
-  bool verified = testPinner->verifyCertificate("test.invalid.domain", cert);
-
-  X509_free(cert);
-
-  // Should fail because the pin doesn't match
-  EXPECT_FALSE(verified) << "Invalid certificate was incorrectly accepted";
-  std::cout << "\n=== Invalid Certificate Rejection Test PASSED ===\n"
-            << std::endl;
-}
-
-TEST_F(CertificatePinnerTest, DisabledPinnerAllowsAll) {
-  pinner->setEnabled(false);
-
-  // When disabled, all certificates should pass
-  EXPECT_FALSE(pinner->isEnabled());
-}
-
-TEST_F(CertificatePinnerTest, FingerprintExtraction) {
-  // Try to extract fingerprint from a real certificate
-  X509* cert = fetchCertificate("ws-feed.exchange.coinbase.com", 443);
-
-  if (!cert) {
-    GTEST_SKIP() << "Could not connect to Coinbase for fingerprint test";
-    return;
-  }
-
   std::string fingerprint = CertificatePinner::getCertificateFingerprint(cert);
+  ASSERT_FALSE(fingerprint.empty());
 
-  std::cout << "\nExtracted fingerprint: " << fingerprint << std::endl;
+  pinner->addPin("advanced-trade-ws.coinbase.com", fingerprint, true);
+  EXPECT_TRUE(
+      pinner->verifyCertificate("advanced-trade-ws.coinbase.com", cert));
+
+  // The same certificate does not satisfy a different pin
+  CertificatePinner other;
+  other.addPin("advanced-trade-ws.coinbase.com",
+               "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", true);
+  EXPECT_FALSE(other.verifyCertificate("advanced-trade-ws.coinbase.com", cert));
 
   X509_free(cert);
-
-  // Should have extracted a non-empty fingerprint
-  EXPECT_FALSE(fingerprint.empty())
-      << "Failed to extract certificate fingerprint";
 }

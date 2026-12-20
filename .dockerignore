@@ -18,3 +18,12 @@ Makefile
 *.tmp
 *.temp
 node_modules/
+
+# Never send credentials or local state into the build context
+config/secure_config.json
+**/secure_config.json
+config/certificate_pins.json
+.env
+.env.*
+data/
+logs/

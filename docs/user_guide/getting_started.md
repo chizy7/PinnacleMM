@@ -90,7 +90,7 @@ scripts/run-native.sh --setup-credentials
 ```
 
 Follow the interactive prompts to:
-1. Set a master password (secure input with hidden characters, encrypts all API keys with AES-256-CBC + unique salt)
+1. Set a master password (secure input with hidden characters, encrypts all API keys with AES-256-GCM + unique salt; must contain upper case, lower case, a digit and a special character)
 2. Enter your Coinbase Pro API credentials (input validation prevents common attacks)
 3. Optionally configure other exchanges with comprehensive security validation
 
@@ -259,7 +259,7 @@ docker run -d --name pinnaclemm pinnaclemm --symbol ETH-USD --verbose
 - **"Authentication failure"**: Check your API credentials and master password
 - **"Key derivation failed"**: Your config file may be corrupted; delete and recreate credentials
 - **WebSocket connection issues**: Verify internet connection and exchange endpoints
-- **Certificate validation errors**: Certificate pinning may be blocking connection; check logs
+- **Certificate validation errors**: See the troubleshooting section of `docs/security/CERTIFICATE_PINNING.md`
 - **Rate limit exceeded**: Wait for cooldown period or check rate limiting configuration
 - **Simulation Not Starting**: Check the log file for detailed error messages
 - **Performance Problems**: Try running with `--verbose` for more detailed output

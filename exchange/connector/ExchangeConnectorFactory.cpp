@@ -21,11 +21,6 @@ ExchangeConnectorFactory::ExchangeConnectorFactory() : m_isInitialized(false) {
 }
 
 ExchangeConnectorFactory::~ExchangeConnectorFactory() {
-  // Save API credentials if modified
-  if (m_isInitialized && m_secureConfig->isModified()) {
-    saveApiCredentials();
-  }
-
   // Stop all market data feeds
   for (auto& pair : m_marketDataFeeds) {
     if (pair.second && pair.second->isRunning()) {
@@ -39,8 +34,9 @@ bool ExchangeConnectorFactory::initialize(const std::string& configPath,
   // Store configuration path
   m_configPath = configPath;
 
-  // Store master password
-  m_masterPassword = masterPassword;
+  // The master password is deliberately not kept: it is only needed to
+  // decrypt the store here and by saveApiCredentials(), which takes it as an
+  // argument.
 
   // Ensure config directory exists
   if (!boost::filesystem::exists(configPath)) {
@@ -61,6 +57,19 @@ bool ExchangeConnectorFactory::initialize(const std::string& configPath,
     if (!m_secureConfig->loadFromFile(secureConfigPath, masterPassword)) {
       std::cerr << "Failed to load secure config file" << std::endl;
       return false;
+    }
+
+    // Stores written by older versions have no integrity protection. Rewrite
+    // them in the authenticated format now, while the password is at hand.
+    if (m_secureConfig->isLegacyFormat()) {
+      if (m_secureConfig->saveToFile(secureConfigPath, masterPassword)) {
+        spdlog::info("Upgraded {} to the authenticated (AES-256-GCM) format",
+                     secureConfigPath);
+      } else {
+        spdlog::warn("Could not upgrade {} to the authenticated format; "
+                     "continuing with the existing file",
+                     secureConfigPath);
+      }
     }
   } else {
     // Create new secure config
@@ -110,6 +119,24 @@ ExchangeConnectorFactory::getMarketDataFeed(const std::string& exchangeName) {
 
   auto webSocketFeed =
       WebSocketMarketDataFeed::create(exchangeEnum, m_apiCredentials);
+
+  // Optional public-key pins. A pin file that exists but cannot be loaded is
+  // an error: silently continuing would drop a protection the operator asked
+  // for.
+  std::string pinsPath = m_configPath + "/certificate_pins.json";
+  if (boost::filesystem::exists(pinsPath)) {
+    if (!webSocketFeed->loadCertificatePins(pinsPath)) {
+      spdlog::error("Failed to load certificate pins from {}; refusing to "
+                    "create the market data feed",
+                    pinsPath);
+      return nullptr;
+    }
+    spdlog::info("Certificate pins loaded from {}", pinsPath);
+  } else {
+    spdlog::info("No certificate pin file at {}; relying on certificate chain "
+                 "and hostname verification",
+                 pinsPath);
+  }
   auto marketDataFeed =
       std::dynamic_pointer_cast<MarketDataFeed>(webSocketFeed);
 
@@ -147,7 +174,7 @@ bool ExchangeConnectorFactory::setApiCredentials(
     return false;
   }
 
-  // Set credentials
+  // Set credentials (in memory; call saveApiCredentials() to persist)
   if (!m_apiCredentials->setCredentials(exchangeName, apiKey, apiSecret,
                                         passphrase)) {
     std::cerr << "Failed to set API credentials for " << exchangeName
@@ -155,8 +182,7 @@ bool ExchangeConnectorFactory::setApiCredentials(
     return false;
   }
 
-  // Save to secure config
-  return saveApiCredentials();
+  return true;
 }
 
 bool ExchangeConnectorFactory::hasApiCredentials(
@@ -175,7 +201,8 @@ bool ExchangeConnectorFactory::hasApiCredentials(
   return m_apiCredentials->hasCredentials(exchangeName);
 }
 
-bool ExchangeConnectorFactory::saveApiCredentials() {
+bool ExchangeConnectorFactory::saveApiCredentials(
+    const std::string& masterPassword) {
   // Check if initialized
   if (!m_isInitialized) {
     std::cerr << "ExchangeConnectorFactory not initialized" << std::endl;
@@ -186,7 +213,7 @@ bool ExchangeConnectorFactory::saveApiCredentials() {
   std::string secureConfigPath = m_configPath + "/secure_config.json";
 
   // Save to secure config
-  return m_secureConfig->saveToFile(secureConfigPath, m_masterPassword);
+  return m_secureConfig->saveToFile(secureConfigPath, masterPassword);
 }
 
 WebSocketMarketDataFeed::Exchange ExchangeConnectorFactory::getExchangeEnum(

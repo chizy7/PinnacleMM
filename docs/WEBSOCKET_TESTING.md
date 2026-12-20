@@ -15,7 +15,9 @@ The easiest way to test WebSocket connectivity is using the built-in test dashbo
 ```bash
 # Start PinnacleMM with visualization
 cd build
-./pinnaclemm --mode simulation --enable-ml --enable-visualization --viz-ws-port 8089 --viz-api-port 8090
+# --viz-allowed-origins null lets a page opened from file:// connect (testing
+# only; leave it out otherwise)
+./pinnaclemm --mode simulation --enable-ml --enable-visualization --viz-ws-port 8089 --viz-api-port 8090 --viz-allowed-origins null
 
 # Open test dashboard in browser
 open test_dashboard.html
@@ -114,7 +116,7 @@ When the WebSocket server is running correctly, you should see:
 [info] Visualization dashboard available at:
   WebSocket: ws://localhost:8089
   REST API: http://localhost:8090
-  Dashboard: file://visualization/static/index.html
+  REST API and dashboard: http://127.0.0.1:8090/
 ```
 
 When a client connects successfully:

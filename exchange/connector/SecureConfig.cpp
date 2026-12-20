@@ -1,18 +1,23 @@
 #include "SecureConfig.h"
 #include "core/utils/TimeUtils.h"
 
-#include <atomic>
 #include <boost/filesystem.hpp>
-#include <boost/property_tree/json_parser.hpp>
-#include <boost/property_tree/ptree.hpp>
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
-#include <iomanip>
 #include <nlohmann/json.hpp>
+#include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
-#include <openssl/sha.h>
-#include <random>
-#include <sstream>
+#include <spdlog/spdlog.h>
+#include <stdexcept>
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace pinnacle {
 namespace utils {
@@ -20,18 +25,367 @@ namespace utils {
 // Define API credentials key prefix
 const std::string ApiCredentials::API_KEY_PREFIX = "api.credentials.";
 
-// SecureConfig implementation
-SecureConfig::SecureConfig() : m_modified(false) {
-  // Initialize OpenSSL
-  OpenSSL_add_all_algorithms();
+namespace {
+
+// ---- File format -----------------------------------------------------------
+//
+// Version 2 (written by this code):
+//   {
+//     "version": 2,
+//     "cipher": "AES-256-GCM",
+//     "kdf": "PBKDF2-HMAC-SHA256",
+//     "iterations": <n>,
+//     "salt": base64(32 random bytes),
+//     "data": base64(nonce[12] || ciphertext || tag[16]),
+//     "timestamp": "..."
+//   }
+// The version, iteration count and salt are bound to the ciphertext as GCM
+// additional authenticated data, so none of them can be changed without the
+// tag check failing.
+//
+// Legacy (read only, no "version" field): AES-256-CBC with a random IV
+// prepended, PBKDF2-HMAC-SHA256 with 100,000 iterations, and either a "salt"
+// field or (oldest files) a fixed salt. CBC has no integrity protection, so a
+// legacy store is rewritten as version 2 the first time it is opened.
+
+constexpr int kFormatVersion = 2;
+constexpr int kKeyLength = 32;  // AES-256
+constexpr int kSaltLength = 32; // 256 bits
+constexpr int kGcmNonceLength = 12;
+constexpr int kGcmTagLength = 16;
+constexpr int kCbcIvLength = 16;
+constexpr int kPbkdf2Iterations = 600000;
+constexpr int kLegacyPbkdf2Iterations = 100000;
+constexpr int kMinPbkdf2Iterations = 100000;
+constexpr int kMaxPbkdf2Iterations = 10000000;
+const char* const kLegacyFixedSalt = "PinnacleMM_SecureConfig_Salt";
+const char* const kAadPrefix = "PinnacleMM-SecureConfig";
+
+using Bytes = std::vector<unsigned char>;
+
+void wipe(Bytes& bytes) {
+  if (!bytes.empty()) {
+    OPENSSL_cleanse(bytes.data(), bytes.size());
+  }
+  bytes.clear();
 }
+
+struct CipherCtx {
+  EVP_CIPHER_CTX* ctx;
+  CipherCtx() : ctx(EVP_CIPHER_CTX_new()) {
+    if (!ctx) {
+      throw std::runtime_error("Failed to create cipher context");
+    }
+  }
+  ~CipherCtx() { EVP_CIPHER_CTX_free(ctx); }
+  CipherCtx(const CipherCtx&) = delete;
+  CipherCtx& operator=(const CipherCtx&) = delete;
+};
+
+std::string base64Encode(const Bytes& data) {
+  if (data.empty()) {
+    return "";
+  }
+  std::string out(4 * ((data.size() + 2) / 3), '\0');
+  int written = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(&out[0]),
+                                data.data(), static_cast<int>(data.size()));
+  if (written < 0) {
+    throw std::runtime_error("Base64 encoding failed");
+  }
+  out.resize(static_cast<size_t>(written));
+  return out;
+}
+
+Bytes base64Decode(const std::string& input) {
+  if (input.empty()) {
+    return {};
+  }
+  if (input.size() % 4 != 0) {
+    throw std::runtime_error("Invalid base64 data");
+  }
+
+  Bytes out(3 * (input.size() / 4));
+  int written = EVP_DecodeBlock(
+      out.data(), reinterpret_cast<const unsigned char*>(input.data()),
+      static_cast<int>(input.size()));
+  if (written < 0) {
+    throw std::runtime_error("Invalid base64 data");
+  }
+
+  // EVP_DecodeBlock counts padding as output bytes
+  size_t padding = 0;
+  if (input[input.size() - 1] == '=') {
+    ++padding;
+    if (input[input.size() - 2] == '=') {
+      ++padding;
+    }
+  }
+  out.resize(static_cast<size_t>(written) - padding);
+  return out;
+}
+
+Bytes deriveKey(const std::string& password, const Bytes& salt,
+                int iterations) {
+  Bytes key(kKeyLength);
+  if (PKCS5_PBKDF2_HMAC(password.c_str(), static_cast<int>(password.size()),
+                        salt.data(), static_cast<int>(salt.size()), iterations,
+                        EVP_sha256(), kKeyLength, key.data()) != 1) {
+    throw std::runtime_error("Key derivation failed");
+  }
+  return key;
+}
+
+Bytes buildAad(int iterations, const Bytes& salt) {
+  std::string prefix = std::string(kAadPrefix) + "|v" +
+                       std::to_string(kFormatVersion) + "|" +
+                       std::to_string(iterations) + "|";
+  Bytes aad(prefix.begin(), prefix.end());
+  aad.insert(aad.end(), salt.begin(), salt.end());
+  return aad;
+}
+
+// Returns nonce || ciphertext || tag
+Bytes encryptGcm(const std::string& plaintext, const Bytes& key,
+                 const Bytes& aad) {
+  Bytes nonce(kGcmNonceLength);
+  if (RAND_bytes(nonce.data(), kGcmNonceLength) != 1) {
+    throw std::runtime_error("Failed to generate random nonce");
+  }
+
+  CipherCtx c;
+  if (EVP_EncryptInit_ex(c.ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) !=
+          1 ||
+      EVP_CIPHER_CTX_ctrl(c.ctx, EVP_CTRL_GCM_SET_IVLEN, kGcmNonceLength,
+                          nullptr) != 1 ||
+      EVP_EncryptInit_ex(c.ctx, nullptr, nullptr, key.data(), nonce.data()) !=
+          1) {
+    throw std::runtime_error("Failed to initialize encryption");
+  }
+
+  int len = 0;
+  if (EVP_EncryptUpdate(c.ctx, nullptr, &len, aad.data(),
+                        static_cast<int>(aad.size())) != 1) {
+    throw std::runtime_error("Failed to authenticate header");
+  }
+
+  Bytes ciphertext(plaintext.size() + 16);
+  int ciphertextLen = 0;
+  if (EVP_EncryptUpdate(
+          c.ctx, ciphertext.data(), &len,
+          reinterpret_cast<const unsigned char*>(plaintext.data()),
+          static_cast<int>(plaintext.size())) != 1) {
+    throw std::runtime_error("Failed to encrypt data");
+  }
+  ciphertextLen = len;
+
+  if (EVP_EncryptFinal_ex(c.ctx, ciphertext.data() + ciphertextLen, &len) !=
+      1) {
+    throw std::runtime_error("Failed to finalize encryption");
+  }
+  ciphertextLen += len;
+
+  unsigned char tag[kGcmTagLength];
+  if (EVP_CIPHER_CTX_ctrl(c.ctx, EVP_CTRL_GCM_GET_TAG, kGcmTagLength, tag) !=
+      1) {
+    throw std::runtime_error("Failed to compute authentication tag");
+  }
+
+  Bytes result(nonce);
+  result.insert(result.end(), ciphertext.begin(),
+                ciphertext.begin() + ciphertextLen);
+  result.insert(result.end(), tag, tag + kGcmTagLength);
+  return result;
+}
+
+std::string decryptGcm(const Bytes& data, const Bytes& key, const Bytes& aad) {
+  if (data.size() < static_cast<size_t>(kGcmNonceLength + kGcmTagLength)) {
+    throw std::runtime_error("Invalid encrypted data");
+  }
+
+  const unsigned char* nonce = data.data();
+  const unsigned char* ciphertext = data.data() + kGcmNonceLength;
+  size_t ciphertextLen = data.size() - kGcmNonceLength - kGcmTagLength;
+  Bytes tag(data.end() - kGcmTagLength, data.end());
+
+  CipherCtx c;
+  if (EVP_DecryptInit_ex(c.ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) !=
+          1 ||
+      EVP_CIPHER_CTX_ctrl(c.ctx, EVP_CTRL_GCM_SET_IVLEN, kGcmNonceLength,
+                          nullptr) != 1 ||
+      EVP_DecryptInit_ex(c.ctx, nullptr, nullptr, key.data(), nonce) != 1) {
+    throw std::runtime_error("Failed to initialize decryption");
+  }
+
+  int len = 0;
+  if (EVP_DecryptUpdate(c.ctx, nullptr, &len, aad.data(),
+                        static_cast<int>(aad.size())) != 1) {
+    throw std::runtime_error("Failed to authenticate header");
+  }
+
+  Bytes plaintext(ciphertextLen + 16);
+  int plaintextLen = 0;
+  if (EVP_DecryptUpdate(c.ctx, plaintext.data(), &len, ciphertext,
+                        static_cast<int>(ciphertextLen)) != 1) {
+    wipe(plaintext);
+    throw std::runtime_error("Failed to decrypt data");
+  }
+  plaintextLen = len;
+
+  if (EVP_CIPHER_CTX_ctrl(c.ctx, EVP_CTRL_GCM_SET_TAG, kGcmTagLength,
+                          tag.data()) != 1) {
+    wipe(plaintext);
+    throw std::runtime_error("Failed to set authentication tag");
+  }
+
+  // Fails when the password is wrong or the file was modified. Nothing
+  // decrypted is released before this check passes.
+  if (EVP_DecryptFinal_ex(c.ctx, plaintext.data() + plaintextLen, &len) != 1) {
+    wipe(plaintext);
+    throw std::runtime_error(
+        "Authentication failed (wrong password or modified file)");
+  }
+  plaintextLen += len;
+
+  std::string result(reinterpret_cast<char*>(plaintext.data()),
+                     static_cast<size_t>(plaintextLen));
+  wipe(plaintext);
+  return result;
+}
+
+// Legacy format: iv[16] || AES-256-CBC ciphertext
+std::string decryptLegacyCbc(const Bytes& data, const Bytes& key) {
+  if (data.size() < static_cast<size_t>(kCbcIvLength)) {
+    throw std::runtime_error("Invalid encrypted data");
+  }
+
+  const unsigned char* iv = data.data();
+  const unsigned char* ciphertext = data.data() + kCbcIvLength;
+  size_t ciphertextLen = data.size() - kCbcIvLength;
+
+  CipherCtx c;
+  if (EVP_DecryptInit_ex(c.ctx, EVP_aes_256_cbc(), nullptr, key.data(), iv) !=
+      1) {
+    throw std::runtime_error("Failed to initialize decryption");
+  }
+
+  Bytes plaintext(ciphertextLen + 16);
+  int len = 0;
+  int plaintextLen = 0;
+  if (EVP_DecryptUpdate(c.ctx, plaintext.data(), &len, ciphertext,
+                        static_cast<int>(ciphertextLen)) != 1) {
+    wipe(plaintext);
+    throw std::runtime_error("Failed to decrypt data");
+  }
+  plaintextLen = len;
+
+  if (EVP_DecryptFinal_ex(c.ctx, plaintext.data() + plaintextLen, &len) != 1) {
+    wipe(plaintext);
+    throw std::runtime_error("Failed to finalize decryption");
+  }
+  plaintextLen += len;
+
+  std::string result(reinterpret_cast<char*>(plaintext.data()),
+                     static_cast<size_t>(plaintextLen));
+  wipe(plaintext);
+  return result;
+}
+
+// Write `content` to `filename` so that it is never observable half-written
+// and is readable by the owner only: write a 0600 temp file in the same
+// directory, flush it to disk, then rename over the target.
+bool writeFileAtomic(const std::string& filename, const std::string& content) {
+#ifndef _WIN32
+  // A temp file of its own for every save (created exclusively, mode 0600).
+  // With one shared name, two processes saving at the same time could
+  // rename each other's half-written file over the store.
+  std::string tmpName = filename + ".XXXXXX.tmp";
+  int fd = ::mkstemps(tmpName.data(), 4);
+  if (fd < 0) {
+    spdlog::error("Failed to create a temporary file next to {}: {}", filename,
+                  std::strerror(errno));
+    return false;
+  }
+
+  bool ok = ::fchmod(fd, 0600) == 0;
+  size_t offset = 0;
+  while (ok && offset < content.size()) {
+    ssize_t n = ::write(fd, content.data() + offset, content.size() - offset);
+    if (n < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      ok = false;
+    } else {
+      offset += static_cast<size_t>(n);
+    }
+  }
+  ok = ok && ::fsync(fd) == 0;
+  ok = (::close(fd) == 0) && ok;
+
+  if (!ok || ::rename(tmpName.c_str(), filename.c_str()) != 0) {
+    spdlog::error("Failed to write {}: {}", filename, std::strerror(errno));
+    ::unlink(tmpName.c_str());
+    return false;
+  }
+  return true;
+#else
+  const std::string tmpName = filename + ".tmp";
+  {
+    std::ofstream file(tmpName, std::ios::binary | std::ios::trunc);
+    if (!file.is_open()) {
+      return false;
+    }
+    file << content;
+    file.flush();
+    if (!file.good()) {
+      return false;
+    }
+  }
+  boost::system::error_code ec;
+  boost::filesystem::rename(tmpName, filename, ec);
+  return !ec;
+#endif
+}
+
+// A credential store that other local users can read gives them an offline
+// guessing target for the master password. Tighten it when found.
+void restrictPermissions(const std::string& filename) {
+#ifndef _WIN32
+  struct stat st;
+  if (::stat(filename.c_str(), &st) != 0) {
+    return;
+  }
+  if ((st.st_mode & (S_IRWXG | S_IRWXO)) != 0) {
+    if (::chmod(filename.c_str(), S_IRUSR | S_IWUSR) == 0) {
+      spdlog::warn("{} was accessible to other users; permissions changed to "
+                   "0600",
+                   filename);
+    } else {
+      spdlog::warn("{} is accessible to other users and its permissions "
+                   "could not be changed: {}",
+                   filename, std::strerror(errno));
+    }
+  }
+#else
+  (void)filename;
+#endif
+}
+
+} // namespace
+
+// SecureConfig implementation
+SecureConfig::SecureConfig() : m_modified(false), m_legacyFormat(false) {}
 
 SecureConfig::~SecureConfig() {
   // Clean up sensitive data in memory
   clear();
+}
 
-  // Clean up OpenSSL
-  EVP_cleanup();
+void SecureConfig::secureWipe(std::string& value) {
+  if (!value.empty()) {
+    OPENSSL_cleanse(&value[0], value.size());
+  }
+  value.clear();
 }
 
 bool SecureConfig::loadFromFile(const std::string& filename,
@@ -43,50 +397,102 @@ bool SecureConfig::loadFromFile(const std::string& filename,
     return false;
   }
 
-  // Read encrypted JSON data
-  auto encryptedDataWithSalt = readEncryptedJson(filename);
-  if (!encryptedDataWithSalt) {
-    return false;
-  }
+  restrictPermissions(filename);
 
-  const auto& encryptedData = encryptedDataWithSalt->first;
-  const auto& salt = encryptedDataWithSalt->second;
-
-  // Decrypt data
   std::string decryptedData;
+  bool legacy = false;
+  Bytes key;
   try {
-    decryptedData = decryptValue(encryptedData, masterPassword, salt);
+    nlohmann::json file;
+    {
+      std::ifstream in(filename);
+      if (!in.is_open()) {
+        return false;
+      }
+      in >> file;
+    }
+
+    if (!file.is_object() || !file.contains("data") ||
+        !file["data"].is_string()) {
+      return false;
+    }
+    Bytes data = base64Decode(file["data"].get<std::string>());
+
+    if (file.contains("version")) {
+      if (!file["version"].is_number_integer() ||
+          file["version"].get<int>() != kFormatVersion) {
+        spdlog::error("Unsupported secure config version in {}", filename);
+        return false;
+      }
+      if (!file.contains("salt") || !file["salt"].is_string() ||
+          !file.contains("iterations") ||
+          !file["iterations"].is_number_integer()) {
+        return false;
+      }
+
+      int iterations = file["iterations"].get<int>();
+      if (iterations < kMinPbkdf2Iterations ||
+          iterations > kMaxPbkdf2Iterations) {
+        spdlog::error("Secure config iteration count out of range in {}",
+                      filename);
+        return false;
+      }
+
+      Bytes salt = base64Decode(file["salt"].get<std::string>());
+      key = deriveKey(masterPassword, salt, iterations);
+      decryptedData = decryptGcm(data, key, buildAad(iterations, salt));
+    } else {
+      // Legacy AES-256-CBC store
+      legacy = true;
+      Bytes salt;
+      if (file.contains("salt") && file["salt"].is_string()) {
+        salt = base64Decode(file["salt"].get<std::string>());
+      } else {
+        const std::string fixedSalt = kLegacyFixedSalt;
+        salt.assign(fixedSalt.begin(), fixedSalt.end());
+      }
+      key = deriveKey(masterPassword, salt, kLegacyPbkdf2Iterations);
+      decryptedData = decryptLegacyCbc(data, key);
+    }
+    wipe(key);
   } catch (const std::exception&) {
+    wipe(key);
+    secureWipe(decryptedData);
     return false;
   }
 
   // Parse JSON
   try {
     nlohmann::json json = nlohmann::json::parse(decryptedData);
+    secureWipe(decryptedData);
 
-    // Clear existing entries
-    m_entries.clear();
+    if (!json.is_object()) {
+      return false;
+    }
 
-    // Load entries
+    // Build the new entries first so a malformed file cannot leave the
+    // in-memory state half replaced
+    std::unordered_map<std::string, SecureEntry> entries;
     for (auto it = json.begin(); it != json.end(); ++it) {
       const std::string& key = it.key();
 
-      // Check if this is a sensitive entry
-      bool sensitive = false;
-      if (key.find(ApiCredentials::API_KEY_PREFIX) == 0) {
-        sensitive = true;
-      }
-
       SecureEntry entry;
       entry.value = it.value().get<std::string>();
-      entry.sensitive = sensitive;
+      entry.sensitive = key.find(ApiCredentials::API_KEY_PREFIX) == 0;
 
-      m_entries[key] = entry;
+      entries[key] = std::move(entry);
     }
 
+    for (auto& pair : m_entries) {
+      secureWipe(pair.second.value);
+    }
+    m_entries = std::move(entries);
+
     m_modified = false;
+    m_legacyFormat = legacy;
     return true;
   } catch (const std::exception&) {
+    secureWipe(decryptedData);
     return false;
   }
 }
@@ -96,31 +502,56 @@ bool SecureConfig::saveToFile(const std::string& filename,
   std::lock_guard<std::mutex> lock(m_mutex);
 
   // Create JSON
-  nlohmann::json json;
-
-  // Add entries
+  nlohmann::json json = nlohmann::json::object();
   for (const auto& pair : m_entries) {
     json[pair.first] = pair.second.value;
   }
-
-  // Convert to string
   std::string jsonStr = json.dump();
 
-  // Generate salt and encrypt data
-  auto salt = generateSalt();
-  std::string encryptedData;
+  Bytes key;
+  std::string fileContent;
   try {
-    encryptedData = encryptValue(jsonStr, masterPassword, salt);
-  } catch (const std::exception&) {
+    Bytes salt(kSaltLength);
+    if (RAND_bytes(salt.data(), kSaltLength) != 1) {
+      throw std::runtime_error("Failed to generate random salt");
+    }
+
+    key = deriveKey(masterPassword, salt, kPbkdf2Iterations);
+    Bytes aad = buildAad(kPbkdf2Iterations, salt);
+    Bytes encrypted = encryptGcm(jsonStr, key, aad);
+
+    // Make sure what is about to replace the store can be read back
+    std::string check = decryptGcm(encrypted, key, aad);
+    bool roundTrip = check == jsonStr;
+    secureWipe(check);
+    wipe(key);
+    if (!roundTrip) {
+      throw std::runtime_error("Encryption self-check failed");
+    }
+
+    nlohmann::json file;
+    file["version"] = kFormatVersion;
+    file["cipher"] = "AES-256-GCM";
+    file["kdf"] = "PBKDF2-HMAC-SHA256";
+    file["iterations"] = kPbkdf2Iterations;
+    file["salt"] = base64Encode(salt);
+    file["data"] = base64Encode(encrypted);
+    file["timestamp"] = utils::TimeUtils::getCurrentISOTimestamp();
+    fileContent = file.dump(4);
+  } catch (const std::exception& e) {
+    wipe(key);
+    secureWipe(jsonStr);
+    spdlog::error("Failed to encrypt secure config: {}", e.what());
     return false;
   }
+  secureWipe(jsonStr);
 
-  // Write to file
-  if (!writeEncryptedJson(filename, encryptedData, salt)) {
+  if (!writeFileAtomic(filename, fileContent)) {
     return false;
   }
 
   m_modified = false;
+  m_legacyFormat = false;
   return true;
 }
 
@@ -131,6 +562,11 @@ void SecureConfig::setValue(const std::string& key, const std::string& value) {
   bool sensitive = false;
   if (key.find(ApiCredentials::API_KEY_PREFIX) == 0) {
     sensitive = true;
+  }
+
+  auto it = m_entries.find(key);
+  if (it != m_entries.end()) {
+    secureWipe(it->second.value);
   }
 
   SecureEntry entry;
@@ -163,6 +599,7 @@ bool SecureConfig::removeKey(const std::string& key) {
 
   auto it = m_entries.find(key);
   if (it != m_entries.end()) {
+    secureWipe(it->second.value);
     m_entries.erase(it);
     m_modified = true;
     return true;
@@ -174,12 +611,9 @@ bool SecureConfig::removeKey(const std::string& key) {
 void SecureConfig::clear() {
   std::lock_guard<std::mutex> lock(m_mutex);
 
-  // Securely clear memory for sensitive entries
+  // Overwrite every value before releasing the memory
   for (auto& pair : m_entries) {
-    if (pair.second.sensitive) {
-      // Secure overwrite with zeros
-      secureMemzero(&pair.second.value[0], pair.second.value.size());
-    }
+    secureWipe(pair.second.value);
   }
 
   m_entries.clear();
@@ -191,433 +625,9 @@ bool SecureConfig::isModified() const {
   return m_modified;
 }
 
-std::string
-SecureConfig::encryptValue(const std::string& value,
-                           const std::string& password,
-                           const std::vector<unsigned char>& salt) const {
-  // Generate a random 16-byte IV
-  unsigned char iv[16];
-  if (RAND_bytes(iv, sizeof(iv)) != 1) {
-    throw std::runtime_error("Failed to generate random IV");
-  }
-
-  // Derive a 32-byte key from the password
-  auto key = deriveKeyFromPassword(password, salt);
-
-  // Create and initialize the context
-  EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
-  if (!ctx) {
-    throw std::runtime_error("Failed to create encryption context");
-  }
-
-  // Initialize the encryption operation
-  if (EVP_EncryptInit_ex(ctx, EVP_aes_256_cbc(), nullptr, key.data(), iv) !=
-      1) {
-    EVP_CIPHER_CTX_free(ctx);
-    throw std::runtime_error("Failed to initialize encryption");
-  }
-
-  // Allocate memory for the ciphertext
-  std::vector<unsigned char> ciphertext(
-      value.size() + EVP_CIPHER_block_size(EVP_aes_256_cbc()));
-  int ciphertext_len = 0;
-
-  // Encrypt the plaintext
-  if (EVP_EncryptUpdate(ctx, ciphertext.data(), &ciphertext_len,
-                        reinterpret_cast<const unsigned char*>(value.data()),
-                        static_cast<int>(value.size())) != 1) {
-    EVP_CIPHER_CTX_free(ctx);
-    throw std::runtime_error("Failed to encrypt data");
-  }
-
-  // Finalize the encryption
-  int final_len = 0;
-  if (EVP_EncryptFinal_ex(ctx, ciphertext.data() + ciphertext_len,
-                          &final_len) != 1) {
-    EVP_CIPHER_CTX_free(ctx);
-    throw std::runtime_error("Failed to finalize encryption");
-  }
-
-  // Update the ciphertext length
-  ciphertext_len += final_len;
-
-  // Clean up
-  EVP_CIPHER_CTX_free(ctx);
-
-  // Combine IV and ciphertext
-  std::vector<unsigned char> result(iv, iv + sizeof(iv));
-  result.insert(result.end(), ciphertext.begin(),
-                ciphertext.begin() + ciphertext_len);
-
-  // Convert to Base64
-  static const std::string base64_chars =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-  std::string base64;
-  int i = 0;
-  unsigned char char_array_3[3];
-  unsigned char char_array_4[4];
-
-  for (const auto& byte : result) {
-    char_array_3[i++] = byte;
-    if (i == 3) {
-      char_array_4[0] = (char_array_3[0] & 0xfc) >> 2;
-      char_array_4[1] =
-          ((char_array_3[0] & 0x03) << 4) + ((char_array_3[1] & 0xf0) >> 4);
-      char_array_4[2] =
-          ((char_array_3[1] & 0x0f) << 2) + ((char_array_3[2] & 0xc0) >> 6);
-      char_array_4[3] = char_array_3[2] & 0x3f;
-
-      for (i = 0; i < 4; i++) {
-        base64 += base64_chars[char_array_4[i]];
-      }
-      i = 0;
-    }
-  }
-
-  if (i) {
-    for (int j = i; j < 3; j++) {
-      char_array_3[j] = '\0';
-    }
-
-    char_array_4[0] = (char_array_3[0] & 0xfc) >> 2;
-    char_array_4[1] =
-        ((char_array_3[0] & 0x03) << 4) + ((char_array_3[1] & 0xf0) >> 4);
-    char_array_4[2] =
-        ((char_array_3[1] & 0x0f) << 2) + ((char_array_3[2] & 0xc0) >> 6);
-
-    for (int j = 0; j < i + 1; j++) {
-      base64 += base64_chars[char_array_4[j]];
-    }
-
-    while (i++ < 3) {
-      base64 += '=';
-    }
-  }
-
-  return base64;
-}
-
-std::string
-SecureConfig::decryptValue(const std::string& encryptedValue,
-                           const std::string& password,
-                           const std::vector<unsigned char>& salt) const {
-  // Decode Base64
-  static const std::string base64_chars =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-  std::vector<unsigned char> data;
-  int in_len = static_cast<int>(encryptedValue.size());
-  int i = 0;
-  int in_ = 0;
-  unsigned char char_array_4[4], char_array_3[3];
-
-  while (in_len-- && (encryptedValue[in_] != '=') &&
-         (isalnum(encryptedValue[in_]) || (encryptedValue[in_] == '+') ||
-          (encryptedValue[in_] == '/'))) {
-    char_array_4[i++] = encryptedValue[in_];
-    in_++;
-    if (i == 4) {
-      for (i = 0; i < 4; i++) {
-        char_array_4[i] =
-            static_cast<unsigned char>(base64_chars.find(char_array_4[i]));
-      }
-
-      char_array_3[0] =
-          (char_array_4[0] << 2) + ((char_array_4[1] & 0x30) >> 4);
-      char_array_3[1] =
-          ((char_array_4[1] & 0xf) << 4) + ((char_array_4[2] & 0x3c) >> 2);
-      char_array_3[2] = ((char_array_4[2] & 0x3) << 6) + char_array_4[3];
-
-      for (i = 0; i < 3; i++) {
-        data.push_back(char_array_3[i]);
-      }
-      i = 0;
-    }
-  }
-
-  if (i) {
-    for (int j = i; j < 4; j++) {
-      char_array_4[j] = 0;
-    }
-
-    for (int j = 0; j < 4; j++) {
-      char_array_4[j] =
-          static_cast<unsigned char>(base64_chars.find(char_array_4[j]));
-    }
-
-    char_array_3[0] = (char_array_4[0] << 2) + ((char_array_4[1] & 0x30) >> 4);
-    char_array_3[1] =
-        ((char_array_4[1] & 0xf) << 4) + ((char_array_4[2] & 0x3c) >> 2);
-    char_array_3[2] = ((char_array_4[2] & 0x3) << 6) + char_array_4[3];
-
-    for (int j = 0; j < i - 1; j++) {
-      data.push_back(char_array_3[j]);
-    }
-  }
-
-  // Extract IV (first 16 bytes)
-  if (data.size() < 16) {
-    throw std::runtime_error("Invalid encrypted data");
-  }
-
-  unsigned char iv[16];
-  std::copy(data.begin(), data.begin() + 16, iv);
-
-  // Extract ciphertext
-  std::vector<unsigned char> ciphertext(data.begin() + 16, data.end());
-
-  // Derive key from password
-  auto key = deriveKeyFromPassword(password, salt);
-
-  // Create and initialize the context
-  EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
-  if (!ctx) {
-    throw std::runtime_error("Failed to create decryption context");
-  }
-
-  // Initialize the decryption operation
-  if (EVP_DecryptInit_ex(ctx, EVP_aes_256_cbc(), nullptr, key.data(), iv) !=
-      1) {
-    EVP_CIPHER_CTX_free(ctx);
-    throw std::runtime_error("Failed to initialize decryption");
-  }
-
-  // Allocate memory for the plaintext
-  std::vector<unsigned char> plaintext(ciphertext.size());
-  int plaintext_len = 0;
-
-  // Decrypt the ciphertext
-  if (EVP_DecryptUpdate(ctx, plaintext.data(), &plaintext_len,
-                        ciphertext.data(),
-                        static_cast<int>(ciphertext.size())) != 1) {
-    EVP_CIPHER_CTX_free(ctx);
-    throw std::runtime_error("Failed to decrypt data");
-  }
-
-  // Finalize the decryption
-  int final_len = 0;
-  if (EVP_DecryptFinal_ex(ctx, plaintext.data() + plaintext_len, &final_len) !=
-      1) {
-    EVP_CIPHER_CTX_free(ctx);
-    throw std::runtime_error("Failed to finalize decryption");
-  }
-
-  // Update the plaintext length
-  plaintext_len += final_len;
-
-  // Clean up
-  EVP_CIPHER_CTX_free(ctx);
-
-  // Convert to string
-  return std::string(reinterpret_cast<char*>(plaintext.data()), plaintext_len);
-}
-
-bool SecureConfig::writeEncryptedJson(
-    const std::string& filename, const std::string& encryptedData,
-    const std::vector<unsigned char>& salt) const {
-  try {
-    // Create JSON object
-    nlohmann::json json;
-
-    // Add timestamp
-    json["timestamp"] = utils::TimeUtils::getCurrentISOTimestamp();
-
-    // Add encrypted data and salt
-    json["data"] = encryptedData;
-
-    // Encode salt as base64 for JSON storage
-    std::string saltBase64;
-    static const std::string base64_chars =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-    int i = 0;
-    unsigned char char_array_3[3];
-    unsigned char char_array_4[4];
-
-    for (const auto& byte : salt) {
-      char_array_3[i++] = byte;
-      if (i == 3) {
-        char_array_4[0] = (char_array_3[0] & 0xfc) >> 2;
-        char_array_4[1] =
-            ((char_array_3[0] & 0x03) << 4) + ((char_array_3[1] & 0xf0) >> 4);
-        char_array_4[2] =
-            ((char_array_3[1] & 0x0f) << 2) + ((char_array_3[2] & 0xc0) >> 6);
-        char_array_4[3] = char_array_3[2] & 0x3f;
-
-        for (i = 0; i < 4; i++) {
-          saltBase64 += base64_chars[char_array_4[i]];
-        }
-        i = 0;
-      }
-    }
-
-    if (i) {
-      for (int j = i; j < 3; j++) {
-        char_array_3[j] = '\0';
-      }
-
-      char_array_4[0] = (char_array_3[0] & 0xfc) >> 2;
-      char_array_4[1] =
-          ((char_array_3[0] & 0x03) << 4) + ((char_array_3[1] & 0xf0) >> 4);
-      char_array_4[2] =
-          ((char_array_3[1] & 0x0f) << 2) + ((char_array_3[2] & 0xc0) >> 6);
-
-      for (int j = 0; j < i + 1; j++) {
-        saltBase64 += base64_chars[char_array_4[j]];
-      }
-
-      while (i++ < 3) {
-        saltBase64 += '=';
-      }
-    }
-
-    json["salt"] = saltBase64;
-
-    // Write to file
-    std::ofstream file(filename);
-    if (!file.is_open()) {
-      return false;
-    }
-
-    file << json.dump(4); // Pretty print with 4-space indent
-    return true;
-  } catch (const std::exception&) {
-    return false;
-  }
-}
-
-std::optional<std::pair<std::string, std::vector<unsigned char>>>
-SecureConfig::readEncryptedJson(const std::string& filename) const {
-  try {
-    // Open file
-    std::ifstream file(filename);
-    if (!file.is_open()) {
-      return std::nullopt;
-    }
-
-    // Parse JSON
-    nlohmann::json json;
-    file >> json;
-
-    // Extract encrypted data
-    if (!json.contains("data") || !json["data"].is_string()) {
-      return std::nullopt;
-    }
-
-    // Extract salt (backward compatibility: use default salt if not present)
-    std::vector<unsigned char> salt;
-    if (json.contains("salt") && json["salt"].is_string()) {
-      // Decode base64 salt
-      std::string saltBase64 = json["salt"].get<std::string>();
-      static const std::string base64_chars =
-          "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-      int in_len = static_cast<int>(saltBase64.size());
-      int i = 0;
-      int in_ = 0;
-      unsigned char char_array_4[4], char_array_3[3];
-
-      while (in_len-- && (saltBase64[in_] != '=') &&
-             (isalnum(saltBase64[in_]) || (saltBase64[in_] == '+') ||
-              (saltBase64[in_] == '/'))) {
-        char_array_4[i++] = saltBase64[in_];
-        in_++;
-        if (i == 4) {
-          for (i = 0; i < 4; i++) {
-            char_array_4[i] =
-                static_cast<unsigned char>(base64_chars.find(char_array_4[i]));
-          }
-
-          char_array_3[0] =
-              (char_array_4[0] << 2) + ((char_array_4[1] & 0x30) >> 4);
-          char_array_3[1] =
-              ((char_array_4[1] & 0xf) << 4) + ((char_array_4[2] & 0x3c) >> 2);
-          char_array_3[2] = ((char_array_4[2] & 0x3) << 6) + char_array_4[3];
-
-          for (i = 0; i < 3; i++) {
-            salt.push_back(char_array_3[i]);
-          }
-          i = 0;
-        }
-      }
-
-      if (i) {
-        for (int j = i; j < 4; j++) {
-          char_array_4[j] = 0;
-        }
-
-        for (int j = 0; j < 4; j++) {
-          char_array_4[j] =
-              static_cast<unsigned char>(base64_chars.find(char_array_4[j]));
-        }
-
-        char_array_3[0] =
-            (char_array_4[0] << 2) + ((char_array_4[1] & 0x30) >> 4);
-        char_array_3[1] =
-            ((char_array_4[1] & 0xf) << 4) + ((char_array_4[2] & 0x3c) >> 2);
-        char_array_3[2] = ((char_array_4[2] & 0x3) << 6) + char_array_4[3];
-
-        for (int j = 0; j < i - 1; j++) {
-          salt.push_back(char_array_3[j]);
-        }
-      }
-    } else {
-      // Backward compatibility: use fixed salt for old files
-      const std::string fixedSalt = "PinnacleMM_SecureConfig_Salt";
-      salt.assign(fixedSalt.begin(), fixedSalt.end());
-    }
-
-    return std::make_pair(json["data"].get<std::string>(), salt);
-  } catch (const std::exception&) {
-    return std::nullopt;
-  }
-}
-
-std::vector<unsigned char> SecureConfig::deriveKeyFromPassword(
-    const std::string& password, const std::vector<unsigned char>& salt) const {
-  // Use PBKDF2 to derive a key from the password
-  const int iterations =
-      100000; // Increased from 10,000 to 100,000 for better security
-  const int key_length = 32; // 256 bits
-
-  // Allocate memory for the key
-  std::vector<unsigned char> key(key_length);
-
-  // Derive the key
-  if (PKCS5_PBKDF2_HMAC(password.c_str(), static_cast<int>(password.size()),
-                        salt.data(), static_cast<int>(salt.size()), iterations,
-                        EVP_sha256(), key_length, key.data()) != 1) {
-    throw std::runtime_error("Key derivation failed");
-  }
-
-  return key;
-}
-
-std::vector<unsigned char> SecureConfig::generateSalt() const {
-  const int salt_length = 32; // 256 bits
-  std::vector<unsigned char> salt(salt_length);
-
-  if (RAND_bytes(salt.data(), salt_length) != 1) {
-    throw std::runtime_error("Failed to generate random salt");
-  }
-
-  return salt;
-}
-
-void SecureConfig::secureMemzero(void* ptr, size_t len) const {
-  if (ptr == nullptr || len == 0) {
-    return;
-  }
-
-  // Use volatile to prevent compiler optimization
-  volatile unsigned char* vptr = static_cast<volatile unsigned char*>(ptr);
-  for (size_t i = 0; i < len; ++i) {
-    vptr[i] = 0;
-  }
-
-  // Memory barrier to ensure the clearing is not optimized away
-  std::atomic_thread_fence(std::memory_order_acq_rel);
+bool SecureConfig::isLegacyFormat() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return m_legacyFormat;
 }
 
 // ApiCredentials implementation

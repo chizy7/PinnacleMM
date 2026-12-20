@@ -61,7 +61,7 @@ Read more about the [system architecture](docs/architecture/system_overview.md).
 
 - C++20 compatible compiler (GCC 10+, Clang 10+, or MSVC 2019+)
 - CMake 3.14+
-- Boost libraries 1.72+
+- Boost libraries 1.73+
 - OpenSSL (secure credential handling)
 - nlohmann_json (configuration handling)
 - spdlog and fmt (auto-downloaded at pinned versions if not installed)
@@ -227,7 +227,7 @@ See [Performance Benchmarks](docs/PERFORMANCE_BENCHMARKS.md) for methodology and
 - **Networking**: Boost.Beast (WebSocket), hffix (FIX protocol)
 - **Machine Learning**: Custom neural networks, Hidden Markov Models, reinforcement learning
 - **Visualization**: HTML5/JavaScript frontend with Chart.js and D3.js
-- **Security**: OpenSSL, AES-256-CBC encryption, PBKDF2 key derivation
+- **Security**: OpenSSL, AES-256-GCM encryption, PBKDF2 key derivation
 - **Configuration**: nlohmann/json
 - **Deployment**: Docker, Kubernetes
 

@@ -2,75 +2,54 @@ name: Dependabot Auto-merge
 
 on:
   pull_request:
-    types: [opened, synchronize]
+    types: [opened, synchronize, reopened]
 
-permissions:
-  pull-requests: write
-  contents: write
+# Nothing is granted by default; the single job asks for what it needs.
+permissions: {}
 
 jobs:
   dependabot:
     runs-on: ubuntu-latest
-    if: github.actor == 'dependabot[bot]'
+    # Gate on the PR author, not on whoever triggered the run: github.actor is
+    # the last person to push to (or re-run) the PR, which is not necessarily
+    # Dependabot.
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == 'chizy7/PinnacleMM'
+    permissions:
+      pull-requests: write
+      contents: write
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v7
+    # Reads the update type from Dependabot's signed commit metadata instead of
+    # parsing the PR title. No PR-controlled text is interpolated into a
+    # shell script anywhere in this workflow.
+    - name: Fetch Dependabot metadata
+      id: metadata
+      uses: dependabot/fetch-metadata@v3
+      with:
+        github-token: ${{ secrets.GITHUB_TOKEN }}
 
-    - name: Check if PR is from Dependabot
-      id: check-author
+    # Only patch and minor updates are approved and queued for merge. Anything
+    # else (major updates, or an update type that could not be determined) is
+    # left for a human.
+    #
+    # `gh pr merge --auto` waits for the branch's *required* status checks. It
+    # needs "Allow auto-merge" enabled in the repository settings, and it is
+    # only a real gate if main has a branch protection rule that requires the
+    # CI and pre-commit checks; without required checks it merges at once.
+    - name: Approve and enable auto-merge for patch/minor updates
+      if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
       run: |
-        if [[ "${{ github.actor }}" == "dependabot[bot]" ]]; then
-          echo "is_dependabot=true" >> $GITHUB_OUTPUT
-        else
-          echo "is_dependabot=false" >> $GITHUB_OUTPUT
-        fi
-
-    - name: Run pre-commit checks on Dependabot PR
-      if: steps.check-author.outputs.is_dependabot == 'true'
-      uses: pre-commit/action@v3.0.0
-
-    - name: Check update type
-      id: update-type
-      if: steps.check-author.outputs.is_dependabot == 'true'
-      run: |
-        title="${{ github.event.pull_request.title }}"
-        if [[ "$title" =~ "Bump.*from.*to.*" ]]; then
-          if [[ "$title" =~ "[0-9]+\.[0-9]+\.[0-9]+ to [0-9]+\.[0-9]+\.[0-9]+" ]]; then
-            # Extract versions to determine update type
-            from_version=$(echo "$title" | grep -oP 'from \K[0-9]+\.[0-9]+\.[0-9]+')
-            to_version=$(echo "$title" | grep -oP 'to \K[0-9]+\.[0-9]+\.[0-9]+')
-            from_major=$(echo "$from_version" | cut -d. -f1)
-            to_major=$(echo "$to_version" | cut -d. -f1)
-
-            if [[ "$from_major" != "$to_major" ]]; then
-              echo "update_type=major" >> $GITHUB_OUTPUT
-            else
-              echo "update_type=minor_patch" >> $GITHUB_OUTPUT
-            fi
-          else
-            echo "update_type=minor_patch" >> $GITHUB_OUTPUT
-          fi
-        else
-          echo "update_type=minor_patch" >> $GITHUB_OUTPUT
-        fi
-
-    - name: Auto-approve Dependabot PRs
-      if: steps.check-author.outputs.is_dependabot == 'true'
-      run: |
-        gh pr review --approve "${{ github.event.pull_request.number }}"
+        gh pr review --approve "$PR_URL"
+        gh pr merge --auto --squash "$PR_URL" ||
+          echo "::warning::Could not enable auto-merge (is 'Allow auto-merge' enabled for this repository?). The PR was approved and needs a manual merge."
       env:
+        PR_URL: ${{ github.event.pull_request.html_url }}
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-    - name: Auto-merge minor/patch updates
-      if: steps.check-author.outputs.is_dependabot == 'true' && steps.update-type.outputs.update_type == 'minor_patch'
+    - name: Flag updates that need manual review
+      if: steps.metadata.outputs.update-type != 'version-update:semver-patch' && steps.metadata.outputs.update-type != 'version-update:semver-minor'
       run: |
-        gh pr merge --auto --squash "${{ github.event.pull_request.number }}"
+        gh pr comment "$PR_URL" --body "**Manual review required**: this update is not a patch or minor version bump (update type: \`${UPDATE_TYPE:-unknown}\`), so it was not auto-approved. Please check for breaking changes before merging."
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-    - name: Comment on major updates
-      if: steps.check-author.outputs.is_dependabot == 'true' && steps.update-type.outputs.update_type == 'major'
-      run: |
-        gh pr comment "${{ github.event.pull_request.number }}" --body "🚨 **Major version update detected** - requires manual review before merging. Please check for breaking changes and test thoroughly."
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        PR_URL: ${{ github.event.pull_request.html_url }}
+        UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

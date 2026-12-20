@@ -11,6 +11,7 @@
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 #include <boost/beast/websocket.hpp>
+#include <chrono>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -20,6 +21,7 @@
 #include <shared_mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -137,6 +139,112 @@ class WebSocketSession;
 class WebSocketHandler;
 
 /**
+ * @struct AccessPolicy
+ * @brief Who may reach the visualization servers
+ *
+ * The servers expose position, P&L and risk state and have no user accounts,
+ * so the default is to listen on loopback only.
+ */
+struct AccessPolicy {
+  // Address to listen on. Anything other than a loopback address exposes the
+  // servers to the network; set authToken when doing that.
+  std::string bindAddress{"127.0.0.1"};
+
+  // Port the dashboard page is served from (the REST API port). A browser
+  // origin is accepted without being listed below only if it is
+  // http://<this host>:<dashboardPort>; pages served from any other local
+  // port are treated as foreign.
+  int dashboardPort{8081};
+
+  // Extra browser origins allowed to open the WebSocket, and whose hosts are
+  // accepted in the Host header, e.g. "https://dash.example.com". "null"
+  // allows pages opened from file://.
+  std::vector<std::string> allowedOrigins;
+
+  // When non-empty, API requests and WebSocket connections must present this
+  // token ("Authorization: Bearer <token>" or a "token" query parameter).
+  // Static dashboard files and the health/readiness probes stay open.
+  std::string authToken;
+};
+
+// Host name from a Host header or an origin ("scheme://host:port"), lower
+// case, without port. IPv6 literals keep their brackets.
+std::string extractHostName(const std::string& hostOrOrigin);
+
+// True for an IP literal or a loopback name. Such a Host header cannot be the
+// product of DNS rebinding, which needs an attacker-controlled DNS name.
+bool isHostHeaderAllowed(const std::string& hostHeader,
+                         const AccessPolicy& policy);
+
+// Browser cross-site WebSocket check. Requests without an Origin header come
+// from non-browser clients and are allowed.
+bool isOriginAllowed(const std::string& origin, const std::string& hostHeader,
+                     const AccessPolicy& policy);
+
+// Constant-time comparison of a presented token against the configured one.
+// Always true when no token is configured.
+bool isTokenValid(const std::string& presented, const AccessPolicy& policy);
+
+// Outcome of presenting a token
+enum class TokenCheck { OK, INVALID, LOCKED_OUT };
+
+// Counts wrong tokens per client. After maxFailures within `window` the
+// client is locked out for `lockout`; when the lockout ends it starts again
+// with a clean count, so access comes back after exactly one lockout period.
+class TokenAttemptThrottle {
+public:
+  using Clock = std::chrono::steady_clock;
+
+  explicit TokenAttemptThrottle(
+      size_t maxFailures = 5,
+      std::chrono::milliseconds window = std::chrono::minutes(15),
+      std::chrono::milliseconds lockout = std::chrono::minutes(5));
+
+  bool isLockedOut(const std::string& client);
+  void recordFailure(const std::string& client);
+  void reset(const std::string& client);
+
+  // Shared by the REST API and the WebSocket server
+  static TokenAttemptThrottle& instance();
+
+private:
+  struct Entry {
+    std::deque<Clock::time_point> failures;
+    Clock::time_point lockedUntil{};
+  };
+
+  void pruneLocked(Clock::time_point now);
+
+  const size_t m_maxFailures;
+  const std::chrono::milliseconds m_window;
+  const std::chrono::milliseconds m_lockout;
+  std::mutex m_mutex;
+  std::unordered_map<std::string, Entry> m_entries;
+};
+
+// Validates a presented token and throttles guessing (see
+// TokenAttemptThrottle). A locked-out client is refused even with the right
+// token. An empty token is refused without being counted: it is not a guess.
+// clientId is normally the remote address; empty disables the throttle.
+TokenCheck checkAccessToken(
+    const std::string& presented, const AccessPolicy& policy,
+    const std::string& clientId,
+    TokenAttemptThrottle& throttle = TokenAttemptThrottle::instance());
+
+// Token from an "Authorization: Bearer <t>" header, or empty
+std::string extractBearerToken(const std::string& authorizationHeader);
+
+// Token from "Authorization: Bearer <t>" or the "token" query parameter.
+// Used for the WebSocket upgrade, where browsers cannot set headers. The
+// REST API uses extractBearerToken only: a URL is something any web page can
+// make a browser request, a custom header is not.
+std::string extractAccessToken(const std::string& authorizationHeader,
+                               const std::string& target);
+
+// Percent-decode a URL path. Returns false on malformed escapes.
+bool urlDecodePath(const std::string& input, std::string& output);
+
+/**
  * @class WebSocketSession
  * @brief Individual WebSocket session using Boost.Beast
  */
@@ -156,6 +264,13 @@ private:
   std::shared_ptr<PerformanceCollector> m_collector;
   std::shared_ptr<WebSocketHandler> m_handler;
   beast::flat_buffer m_buffer;
+
+  // HTTP upgrade request, read explicitly so it can be checked (Host, Origin,
+  // token, rate limit) before the WebSocket handshake is accepted
+  beast::flat_buffer m_upgradeBuffer;
+  http::request<http::empty_body> m_upgradeReq;
+  void onUpgradeRequest(beast::error_code ec);
+  void rejectUpgrade(http::status status, const std::string& reason);
   std::mutex m_writeMutex;
   std::queue<std::string> m_writeQueue;
   bool m_writing{false};
@@ -182,9 +297,11 @@ public:
   explicit WebSocketHandler(std::shared_ptr<PerformanceCollector> collector);
   ~WebSocketHandler();
 
-  bool initialize(int port = 8080);
+  bool initialize(int port = 8080, const AccessPolicy& policy = {});
   void start();
   void stop();
+
+  const AccessPolicy& policy() const { return m_policy; }
 
   // Client management
   void broadcastUpdate(const json& data);
@@ -199,6 +316,7 @@ private:
   std::thread m_serverThread;
   std::atomic<bool> m_running{false};
   int m_port{8080};
+  AccessPolicy m_policy;
 
   // Session management with better safety
   std::vector<std::shared_ptr<WebSocketSession>> m_sessions;
@@ -229,12 +347,22 @@ public:
   explicit RestAPIServer(std::shared_ptr<PerformanceCollector> collector);
   ~RestAPIServer();
 
-  bool initialize(int port = 8081);
+  bool initialize(int port = 8081, const AccessPolicy& policy = {},
+                  const std::string& staticRoot = "visualization/static");
   void start();
   void stop();
 
+  // Applies the access policy (Host header, method, token), then routes.
+  // clientId (the remote address) keys the failed-token throttle.
   http::response<http::string_body>
-  handleRequest(http::request<http::string_body>&& req);
+  handleRequest(http::request<http::string_body>&& req,
+                const std::string& clientId = "");
+
+  // Access policy and static root can also be set without binding a socket
+  void setAccessPolicy(const AccessPolicy& policy) { m_policy = policy; }
+  void setStaticRoot(const std::string& staticRoot) {
+    m_staticRoot = staticRoot;
+  }
 
 private:
   std::shared_ptr<PerformanceCollector> m_collector;
@@ -243,9 +371,16 @@ private:
   std::thread m_serverThread;
   std::atomic<bool> m_running{false};
   int m_port{8081};
+  AccessPolicy m_policy;
+  std::string m_staticRoot{"visualization/static"};
 
   void acceptConnections();
   void runServer();
+
+  http::response<http::string_body> routeRequest(const std::string& target,
+                                                 unsigned version);
+  http::response<http::string_body> errorResponse(http::status status,
+                                                  const std::string& message);
 
   // Route handlers (to be called by HttpSession)
   http::response<http::string_body> handleGetStrategies();
@@ -308,6 +443,12 @@ public:
   struct Config {
     int webSocketPort{8080};
     int restApiPort{8081};
+    // Listen address; loopback unless the operator opts in to exposure
+    std::string bindAddress{"127.0.0.1"};
+    // Extra allowed browser origins (see AccessPolicy)
+    std::vector<std::string> allowedOrigins;
+    // Optional access token (see AccessPolicy)
+    std::string authToken;
     std::string staticFilesPath{"visualization/static"};
     uint64_t dataCollectionIntervalMs{1000};
     size_t maxHistorySize{10000};

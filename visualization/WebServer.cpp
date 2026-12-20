@@ -3,18 +3,354 @@
 #include "../core/risk/CircuitBreaker.h"
 #include "../core/risk/RiskManager.h"
 #include "../core/risk/VaREngine.h"
+#include "../core/utils/InputValidator.h"
+#include "../core/utils/RateLimiter.h"
 #include "../strategies/analytics/MarketRegimeDetector.h"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <limits>
+#include <openssl/crypto.h>
 #include <spdlog/spdlog.h>
 #include <sstream>
 
 namespace pinnacle {
 namespace visualization {
+
+// ============================================================================
+// Access policy helpers
+// ============================================================================
+
+namespace {
+
+std::string toLowerCopy(const std::string& input) {
+  std::string result = input;
+  std::transform(result.begin(), result.end(), result.begin(),
+                 [](unsigned char c) { return std::tolower(c); });
+  return result;
+}
+
+bool parseIpLiteral(const std::string& host, net::ip::address& address) {
+  if (host.empty()) {
+    return false;
+  }
+  std::string candidate = host;
+  if (candidate.size() > 2 && candidate.front() == '[' &&
+      candidate.back() == ']') {
+    candidate = candidate.substr(1, candidate.size() - 2);
+  }
+  boost::system::error_code ec;
+  address = net::ip::make_address(candidate, ec);
+  return !ec;
+}
+
+bool isIpLiteral(const std::string& host) {
+  net::ip::address address;
+  return parseIpLiteral(host, address);
+}
+
+bool isLoopbackName(const std::string& host) {
+  if (host == "localhost") {
+    return true;
+  }
+  // Only a real IP literal counts: "127.evil.example" is a DNS name
+  net::ip::address address;
+  return parseIpLiteral(host, address) && address.is_loopback();
+}
+
+// Remote address, or empty when it cannot be determined. Callers must not
+// fold such clients into one shared lockout key.
+std::string clientAddress(const beast::tcp_stream& stream) {
+  boost::system::error_code ec;
+  auto endpoint = stream.socket().remote_endpoint(ec);
+  return ec ? std::string() : endpoint.address().to_string();
+}
+
+// Key for the general (non-auth) rate limiters
+std::string rateLimitKey(const std::string& client) {
+  return client.empty() ? std::string("unknown") : client;
+}
+
+void applySecurityHeaders(http::response<http::string_body>& res) {
+  res.set("X-Content-Type-Options", "nosniff");
+  res.set("X-Frame-Options", "DENY");
+  res.set("Referrer-Policy", "no-referrer");
+  res.set(http::field::cache_control, "no-store");
+}
+
+} // namespace
+
+std::string extractHostName(const std::string& hostOrOrigin) {
+  std::string value = toLowerCopy(hostOrOrigin);
+
+  auto scheme = value.find("://");
+  if (scheme != std::string::npos) {
+    value = value.substr(scheme + 3);
+  }
+  auto slash = value.find('/');
+  if (slash != std::string::npos) {
+    value = value.substr(0, slash);
+  }
+
+  if (!value.empty() && value.front() == '[') {
+    // IPv6 literal: keep the brackets, drop any port after them
+    auto close = value.find(']');
+    return close == std::string::npos ? value : value.substr(0, close + 1);
+  }
+
+  auto colon = value.rfind(':');
+  if (colon != std::string::npos) {
+    value = value.substr(0, colon);
+  }
+  return value;
+}
+
+bool isHostHeaderAllowed(const std::string& hostHeader,
+                         const AccessPolicy& policy) {
+  if (hostHeader.empty()) {
+    // Browsers always send Host; a client that does not cannot be used for
+    // DNS rebinding
+    return true;
+  }
+
+  const std::string host = extractHostName(hostHeader);
+  if (isLoopbackName(host) || isIpLiteral(host)) {
+    return true;
+  }
+
+  for (const auto& origin : policy.allowedOrigins) {
+    if (extractHostName(origin) == host) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool isOriginAllowed(const std::string& origin, const std::string& hostHeader,
+                     const AccessPolicy& policy) {
+  if (origin.empty()) {
+    return true;
+  }
+
+  const std::string normalized = toLowerCopy(origin);
+  for (const auto& allowed : policy.allowedOrigins) {
+    if (toLowerCopy(allowed) == normalized) {
+      return true;
+    }
+  }
+
+  if (normalized == "null") {
+    // file:// pages and sandboxed frames; only when explicitly allowed above
+    return false;
+  }
+
+  // Otherwise only the dashboard's own origin is accepted: plain http, the
+  // host this request was addressed to, and the port the dashboard is served
+  // from. Matching on host alone would let any other page served from this
+  // machine (a dev server, another local tool) read the stream. The Host
+  // header must itself be acceptable, or a DNS rebinding page would match.
+  const std::string schemePrefix = "http://";
+  if (normalized.compare(0, schemePrefix.size(), schemePrefix) != 0) {
+    return false;
+  }
+
+  const std::string originHost = extractHostName(normalized);
+  const std::string requestHost = extractHostName(hostHeader);
+  if (originHost.empty() || !isHostHeaderAllowed(hostHeader, policy)) {
+    return false;
+  }
+
+  // Port: explicit, or 80 for http
+  int originPort = 80;
+  {
+    std::string authority = normalized.substr(schemePrefix.size());
+    auto slash = authority.find('/');
+    if (slash != std::string::npos) {
+      authority = authority.substr(0, slash);
+    }
+    auto colon = authority.rfind(':');
+    auto bracket = authority.rfind(']');
+    if (colon != std::string::npos &&
+        (bracket == std::string::npos || colon > bracket)) {
+      const std::string portText = authority.substr(colon + 1);
+      int parsed = 0;
+      auto result = std::from_chars(portText.data(),
+                                    portText.data() + portText.size(), parsed);
+      if (result.ec != std::errc() ||
+          result.ptr != portText.data() + portText.size()) {
+        return false;
+      }
+      originPort = parsed;
+    }
+  }
+  if (originPort != policy.dashboardPort) {
+    return false;
+  }
+
+  if (isLoopbackName(originHost) && isLoopbackName(requestHost)) {
+    return true;
+  }
+  return originHost == requestHost;
+}
+
+bool isTokenValid(const std::string& presented, const AccessPolicy& policy) {
+  if (policy.authToken.empty()) {
+    return true;
+  }
+  if (presented.size() != policy.authToken.size()) {
+    return false;
+  }
+  return CRYPTO_memcmp(presented.data(), policy.authToken.data(),
+                       presented.size()) == 0;
+}
+
+TokenAttemptThrottle::TokenAttemptThrottle(size_t maxFailures,
+                                           std::chrono::milliseconds window,
+                                           std::chrono::milliseconds lockout)
+    : m_maxFailures(maxFailures), m_window(window), m_lockout(lockout) {}
+
+TokenAttemptThrottle& TokenAttemptThrottle::instance() {
+  static TokenAttemptThrottle throttle;
+  return throttle;
+}
+
+bool TokenAttemptThrottle::isLockedOut(const std::string& client) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  auto it = m_entries.find(client);
+  return it != m_entries.end() && Clock::now() < it->second.lockedUntil;
+}
+
+void TokenAttemptThrottle::recordFailure(const std::string& client) {
+  const auto now = Clock::now();
+  std::lock_guard<std::mutex> lock(m_mutex);
+
+  // Bound memory against a flood of distinct client addresses
+  if (m_entries.size() >= 4096 && m_entries.find(client) == m_entries.end()) {
+    pruneLocked(now);
+  }
+
+  auto& entry = m_entries[client];
+  while (!entry.failures.empty() && now - entry.failures.front() >= m_window) {
+    entry.failures.pop_front();
+  }
+  entry.failures.push_back(now);
+
+  if (entry.failures.size() >= m_maxFailures) {
+    // The lockout replaces the counted failures, so the client has a full
+    // budget again when it ends
+    entry.lockedUntil = now + m_lockout;
+    entry.failures.clear();
+  }
+}
+
+void TokenAttemptThrottle::reset(const std::string& client) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  m_entries.erase(client);
+}
+
+void TokenAttemptThrottle::pruneLocked(Clock::time_point now) {
+  for (auto it = m_entries.begin(); it != m_entries.end();) {
+    auto& entry = it->second;
+    while (!entry.failures.empty() &&
+           now - entry.failures.front() >= m_window) {
+      entry.failures.pop_front();
+    }
+    if (entry.failures.empty() && now >= entry.lockedUntil) {
+      it = m_entries.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+TokenCheck checkAccessToken(const std::string& presented,
+                            const AccessPolicy& policy,
+                            const std::string& clientId,
+                            TokenAttemptThrottle& throttle) {
+  if (policy.authToken.empty()) {
+    return TokenCheck::OK;
+  }
+
+  // Checked before the token is compared, so a locked-out client learns
+  // nothing from further guesses
+  if (!clientId.empty() && throttle.isLockedOut(clientId)) {
+    return TokenCheck::LOCKED_OUT;
+  }
+
+  if (isTokenValid(presented, policy)) {
+    return TokenCheck::OK;
+  }
+
+  // Only an actual wrong token counts as a guess
+  if (!clientId.empty() && !presented.empty()) {
+    throttle.recordFailure(clientId);
+  }
+  return TokenCheck::INVALID;
+}
+
+std::string extractBearerToken(const std::string& authorizationHeader) {
+  const std::string prefix = "bearer ";
+  if (authorizationHeader.size() > prefix.size() &&
+      toLowerCopy(authorizationHeader.substr(0, prefix.size())) == prefix) {
+    return authorizationHeader.substr(prefix.size());
+  }
+  return "";
+}
+
+std::string extractAccessToken(const std::string& authorizationHeader,
+                               const std::string& target) {
+  std::string bearer = extractBearerToken(authorizationHeader);
+  if (!bearer.empty()) {
+    return bearer;
+  }
+
+  auto queryPos = target.find('?');
+  if (queryPos != std::string::npos) {
+    auto params = parseQueryString(target.substr(queryPos + 1));
+    auto it = params.find("token");
+    if (it != params.end()) {
+      return it->second;
+    }
+  }
+  return "";
+}
+
+bool urlDecodePath(const std::string& input, std::string& output) {
+  output.clear();
+  output.reserve(input.size());
+
+  auto hexValue = [](char c) -> int {
+    if (c >= '0' && c <= '9')
+      return c - '0';
+    if (c >= 'a' && c <= 'f')
+      return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+      return c - 'A' + 10;
+    return -1;
+  };
+
+  for (size_t i = 0; i < input.size(); ++i) {
+    if (input[i] != '%') {
+      output.push_back(input[i]);
+      continue;
+    }
+    if (i + 2 >= input.size()) {
+      return false;
+    }
+    int hi = hexValue(input[i + 1]);
+    int lo = hexValue(input[i + 2]);
+    if (hi < 0 || lo < 0) {
+      return false;
+    }
+    output.push_back(static_cast<char>((hi << 4) | lo));
+    i += 2;
+  }
+  return true;
+}
 
 namespace {
 
@@ -279,47 +615,125 @@ WebSocketSession::~WebSocketSession() {
 void WebSocketSession::start() {
   spdlog::debug("WebSocketSession::start() called");
 
-  // Set WebSocket options first
+  // Read the HTTP upgrade request ourselves so it can be checked before the
+  // handshake is accepted. A client that never sends one is dropped.
+  beast::get_lowest_layer(m_ws).expires_after(std::chrono::seconds(10));
+
+  try {
+    auto self = shared_from_this();
+    http::async_read(m_ws.next_layer(), m_upgradeBuffer, m_upgradeReq,
+                     [self](beast::error_code ec, std::size_t) {
+                       self->onUpgradeRequest(ec);
+                     });
+  } catch (const std::exception& e) {
+    spdlog::error("Exception starting WebSocket session: {}", e.what());
+  }
+}
+
+void WebSocketSession::rejectUpgrade(http::status status,
+                                     const std::string& reason) {
+  spdlog::warn("Rejected WebSocket connection from {}: {}",
+               rateLimitKey(clientAddress(beast::get_lowest_layer(m_ws))),
+               reason);
+
+  http::response<http::string_body> res{status, m_upgradeReq.version()};
+  res.set(http::field::server, "PinnacleMM-Visualization/1.0");
+  res.set(http::field::content_type, "text/plain");
+  res.keep_alive(false);
+  res.body() = reason;
+  res.prepare_payload();
+
+  beast::error_code ec;
+  http::write(m_ws.next_layer(), res, ec);
+  beast::get_lowest_layer(m_ws).socket().shutdown(tcp::socket::shutdown_both,
+                                                  ec);
+}
+
+void WebSocketSession::onUpgradeRequest(beast::error_code ec) {
+  if (ec) {
+    spdlog::debug("WebSocket upgrade read failed: {}", ec.message());
+    return;
+  }
+
+  if (!websocket::is_upgrade(m_upgradeReq)) {
+    rejectUpgrade(http::status::bad_request, "WebSocket upgrade required");
+    return;
+  }
+
+  const AccessPolicy policy = m_handler ? m_handler->policy() : AccessPolicy{};
+  const std::string host(m_upgradeReq[http::field::host]);
+  const std::string origin(m_upgradeReq[http::field::origin]);
+  const std::string target(m_upgradeReq.target());
+
+  if (!isHostHeaderAllowed(host, policy)) {
+    rejectUpgrade(http::status::forbidden, "Host not allowed");
+    return;
+  }
+
+  // A page on any website can open a WebSocket to a local port; the Origin
+  // header is the only thing that tells such a page apart from the dashboard
+  if (!isOriginAllowed(origin, host, policy)) {
+    rejectUpgrade(http::status::forbidden, "Origin not allowed");
+    return;
+  }
+
+  // Connection rate limit first, so every attempt (including ones with a
+  // bad token) is counted
+  const std::string client = clientAddress(beast::get_lowest_layer(m_ws));
+  auto limit = utils::RateLimiter::getInstance().checkAndRecord(
+      "websocket_connections", rateLimitKey(client));
+  if (!limit.allowed) {
+    rejectUpgrade(http::status::too_many_requests, "Too many connections");
+    return;
+  }
+
+  switch (checkAccessToken(
+      extractAccessToken(std::string(m_upgradeReq[http::field::authorization]),
+                         target),
+      policy, client)) {
+  case TokenCheck::OK:
+    break;
+  case TokenCheck::LOCKED_OUT:
+    rejectUpgrade(http::status::too_many_requests,
+                  "Too many failed token attempts");
+    return;
+  case TokenCheck::INVALID:
+    rejectUpgrade(http::status::unauthorized, "Missing or invalid token");
+    return;
+  }
+
+  // The handshake timeout is now handled by the WebSocket stream itself
+  beast::get_lowest_layer(m_ws).expires_never();
+
   m_ws.set_option(
       websocket::stream_base::timeout::suggested(beast::role_type::server));
   m_ws.set_option(
       websocket::stream_base::decorator([](websocket::response_type& res) {
         res.set(http::field::server, "PinnacleMM-Visualization/1.0");
       }));
+  // Client messages are small JSON requests; don't buffer arbitrary amounts
+  m_ws.read_message_max(64 * 1024);
 
-  // Accept the WebSocket handshake
-  spdlog::debug("About to call shared_from_this() for async_accept");
   try {
     auto self = shared_from_this();
-    spdlog::debug("shared_from_this() successful for async_accept");
-    spdlog::debug("About to call m_ws.async_accept()");
-
-    // Accept the WebSocket connection
-    m_ws.async_accept([self](beast::error_code ec) {
-      spdlog::debug("async_accept callback invoked with ec: {}", ec.message());
-      if (!ec) {
-        spdlog::debug("WebSocket accept successful, calling onAccept");
-        self->onAccept(ec);
+    m_ws.async_accept(m_upgradeReq, [self](beast::error_code acceptEc) {
+      if (!acceptEc) {
+        self->onAccept(acceptEc);
 
         // Register session with handler AFTER onAccept completes
         if (self->m_handler) {
           try {
-            spdlog::debug("About to add session to handler");
             self->m_handler->addSession(self);
-            spdlog::debug("Session added to handler successfully");
           } catch (const std::exception& e) {
             spdlog::error("Exception adding session to handler: {}", e.what());
           }
         }
       } else {
-        spdlog::error("async_accept failed: {}", ec.message());
+        spdlog::error("async_accept failed: {}", acceptEc.message());
       }
     });
-    spdlog::debug("async_accept call completed");
   } catch (const std::exception& e) {
-    spdlog::error("Exception calling shared_from_this() for async_accept: {}",
-                  e.what());
-    return;
+    spdlog::error("Exception accepting WebSocket connection: {}", e.what());
   }
 }
 
@@ -599,13 +1013,16 @@ WebSocketHandler::WebSocketHandler(
 
 WebSocketHandler::~WebSocketHandler() { stop(); }
 
-bool WebSocketHandler::initialize(int port) {
+bool WebSocketHandler::initialize(int port, const AccessPolicy& policy) {
   try {
     m_port = port;
-    m_acceptor =
-        std::make_shared<tcp::acceptor>(*m_ioc, tcp::endpoint(tcp::v4(), port));
+    m_policy = policy;
+    auto address = net::ip::make_address(policy.bindAddress);
+    m_acceptor = std::make_shared<tcp::acceptor>(
+        *m_ioc, tcp::endpoint(address, static_cast<unsigned short>(port)));
 
-    spdlog::info("WebSocket server initialized on port {}", port);
+    spdlog::info("WebSocket server initialized on {}:{}", policy.bindAddress,
+                 port);
     return true;
   } catch (const std::exception& e) {
     spdlog::error("Failed to initialize WebSocket server: {}", e.what());
@@ -910,8 +1327,30 @@ void HttpSession::onRead(beast::error_code ec, std::size_t bytes_transferred) {
     return;
   }
 
+  // Per-client rate limit, before any work is done for the request
+  auto limit = utils::RateLimiter::getInstance().checkAndRecord(
+      "api_general", rateLimitKey(clientAddress(m_stream)));
+  if (!limit.allowed) {
+    http::response<http::string_body> res{http::status::too_many_requests,
+                                          m_req.version()};
+    res.set(http::field::server, "PinnacleMM-Visualization/1.0");
+    res.set(http::field::content_type, "application/json");
+    res.set(http::field::retry_after,
+            std::to_string(std::max<long long>(
+                1, static_cast<long long>(limit.retryAfter.count() / 1000))));
+    res.keep_alive(false);
+    res.body() = R"({"success": false, "error": "Too Many Requests"})";
+    res.prepare_payload();
+    sendResponse(std::move(res));
+    return;
+  }
+
   // Process the request
-  auto response = m_server->handleRequest(std::move(m_req));
+  bool keepAlive = m_req.keep_alive();
+  auto response =
+      m_server->handleRequest(std::move(m_req), clientAddress(m_stream));
+  response.keep_alive(keepAlive);
+  response.prepare_payload();
   sendResponse(std::move(response));
 }
 
@@ -954,13 +1393,18 @@ RestAPIServer::RestAPIServer(std::shared_ptr<PerformanceCollector> collector)
 
 RestAPIServer::~RestAPIServer() { stop(); }
 
-bool RestAPIServer::initialize(int port) {
+bool RestAPIServer::initialize(int port, const AccessPolicy& policy,
+                               const std::string& staticRoot) {
   try {
     m_port = port;
-    m_acceptor =
-        std::make_shared<tcp::acceptor>(*m_ioc, tcp::endpoint(tcp::v4(), port));
+    m_policy = policy;
+    m_staticRoot = staticRoot;
+    auto address = net::ip::make_address(policy.bindAddress);
+    m_acceptor = std::make_shared<tcp::acceptor>(
+        *m_ioc, tcp::endpoint(address, static_cast<unsigned short>(port)));
 
-    spdlog::info("REST API server initialized on port {}", port);
+    spdlog::info("REST API server initialized on {}:{}", policy.bindAddress,
+                 port);
     return true;
   } catch (const std::exception& e) {
     spdlog::error("Failed to initialize REST API server: {}", e.what());
@@ -1023,9 +1467,99 @@ void RestAPIServer::acceptConnections() {
 }
 
 http::response<http::string_body>
-RestAPIServer::handleRequest(http::request<http::string_body>&& req) {
+RestAPIServer::errorResponse(http::status status, const std::string& message) {
+  http::response<http::string_body> res{status, 11};
+  res.set(http::field::server, "PinnacleMM-Visualization/1.0");
+  res.set(http::field::content_type, "application/json");
+  res.body() = createErrorResponse(message, static_cast<int>(status)).dump();
+  res.prepare_payload();
+  return res;
+}
+
+http::response<http::string_body>
+RestAPIServer::handleRequest(http::request<http::string_body>&& req,
+                             const std::string& clientId) {
+  const auto target = std::string(req.target());
+  const auto path = extractPath(target);
+
+  http::response<http::string_body> res;
+
+  // The API is read-only
+  if (req.method() != http::verb::get && req.method() != http::verb::head) {
+    res = errorResponse(http::status::method_not_allowed, "Method Not Allowed");
+    res.set(http::field::allow, "GET, HEAD");
+  } else if (!isHostHeaderAllowed(std::string(req[http::field::host]),
+                                  m_policy)) {
+    // A Host that is neither an IP literal, a loopback name nor an allowed
+    // origin means the browser reached us through an unexpected DNS name
+    // (DNS rebinding)
+    res = errorResponse(http::status::forbidden, "Host not allowed");
+  } else {
+    // Probes and the static dashboard shell stay open; everything that
+    // returns trading data needs the token when one is configured
+    const bool isProbe = path == "/api/health" || path == "/api/ready";
+    const bool isApi = path.starts_with("/api/");
+    // Requests a browser makes on behalf of another site (a page embedding
+    // or fetching our URLs) are refused before the token is looked at.
+    // Otherwise any website could burn the failed-token budget of the
+    // user's own address and lock them out of their dashboard. Browsers
+    // label such requests with Origin and/or Sec-Fetch-Site; non-browser
+    // clients send neither.
+    bool crossSite = false;
+    if (isApi && !isProbe) {
+      const std::string origin(req[http::field::origin]);
+      const std::string fetchSite =
+          toLowerCopy(std::string(req["Sec-Fetch-Site"]));
+      if (!origin.empty()) {
+        crossSite = !isOriginAllowed(
+            origin, std::string(req[http::field::host]), m_policy);
+      } else if (!fetchSite.empty()) {
+        crossSite = fetchSite != "same-origin" && fetchSite != "none";
+      }
+    }
+
+    TokenCheck tokenCheck = TokenCheck::OK;
+    if (crossSite) {
+      res = errorResponse(http::status::forbidden,
+                          "Cross-site request not allowed");
+    } else if (isApi && !isProbe) {
+      // Header only. A token in the URL is ignored here: any web page can
+      // make a browser request a URL (an <img> is enough, and over plain
+      // HTTP to a LAN address such a request carries neither Origin nor
+      // Sec-Fetch-Site), which would let it spend the user's attempts.
+      // A custom header cannot be added cross-site without a preflight,
+      // which this server does not answer.
+      tokenCheck = checkAccessToken(
+          extractBearerToken(std::string(req[http::field::authorization])),
+          m_policy, clientId);
+    }
+
+    if (crossSite) {
+      // already answered
+    } else if (tokenCheck == TokenCheck::LOCKED_OUT) {
+      res = errorResponse(http::status::too_many_requests,
+                          "Too many failed token attempts");
+    } else if (tokenCheck == TokenCheck::INVALID) {
+      res =
+          errorResponse(http::status::unauthorized, "Missing or invalid token");
+      res.set(http::field::www_authenticate, "Bearer");
+    } else {
+      res = routeRequest(target, req.version());
+    }
+  }
+
+  res.version(req.version());
+  applySecurityHeaders(res);
+  if (req.method() == http::verb::head) {
+    res.body().clear();
+  }
+  res.prepare_payload();
+  return res;
+}
+
+http::response<http::string_body>
+RestAPIServer::routeRequest(const std::string& target, unsigned version) {
   // Simple routing
-  auto target = std::string(req.target());
   auto path = extractPath(target);
   auto queryPos = target.find('?');
   auto query = queryPos == std::string::npos ? "" : target.substr(queryPos + 1);
@@ -1038,6 +1572,9 @@ RestAPIServer::handleRequest(http::request<http::string_body>&& req) {
     auto start = path.find("/api/v1/strategies/") + 19;
     auto end = path.find("/performance");
     auto strategyId = path.substr(start, end - start);
+    if (!utils::InputValidator::validateOrderId(strategyId).valid) {
+      return badRequest("Invalid strategy id");
+    }
     return handleGetPerformance(strategyId, query);
   } else if (path.starts_with("/api/v1/strategies/") &&
              path.find("/charts/") != std::string::npos) {
@@ -1045,6 +1582,9 @@ RestAPIServer::handleRequest(http::request<http::string_body>&& req) {
     auto charts = path.find("/charts/", start);
     auto strategyId = path.substr(start, charts - start);
     auto metric = path.substr(charts + 8);
+    if (!utils::InputValidator::validateOrderId(strategyId).valid) {
+      return badRequest("Invalid strategy id");
+    }
     return handleGetChartData(strategyId, metric, query);
   } else if (path == "/api/risk/state") {
     return handleGetRiskState();
@@ -1066,7 +1606,7 @@ RestAPIServer::handleRequest(http::request<http::string_body>&& req) {
   }
 
   // Not found
-  http::response<http::string_body> res{http::status::not_found, req.version()};
+  http::response<http::string_body> res{http::status::not_found, version};
   res.set(http::field::server, "PinnacleMM-Visualization/1.0");
   res.set(http::field::content_type, "application/json");
   res.body() = R"({"error": "Not Found"})";
@@ -1244,18 +1784,55 @@ http::response<http::string_body> RestAPIServer::handleGetBacktestResults() {
 
 http::response<http::string_body>
 RestAPIServer::handleStaticFile(const std::string& path) {
-  // Simple static file serving
-  std::string filePath =
-      "visualization/static" + (path == "/" ? "/index.html" : path);
+  namespace fs = std::filesystem;
 
-  std::ifstream file(filePath, std::ios::binary);
-  if (!file) {
+  auto notFound = []() {
     http::response<http::string_body> res{http::status::not_found, 11};
     res.set(http::field::server, "PinnacleMM-Visualization/1.0");
     res.set(http::field::content_type, "text/plain");
     res.body() = "File not found";
     res.prepare_payload();
     return res;
+  };
+
+  // Decode first, so that encoded separators and dots are seen by the checks
+  // below exactly as the filesystem would see them
+  std::string decoded;
+  if (!urlDecodePath(path, decoded) || decoded.empty() ||
+      decoded.front() != '/' || decoded.find('\\') != std::string::npos ||
+      !utils::InputValidator::validateFilePath(decoded).valid) {
+    return notFound();
+  }
+
+  const std::string relative =
+      decoded == "/" ? std::string("index.html") : decoded.substr(1);
+
+  // Resolve both paths (following symlinks) and require the file to be inside
+  // the static root
+  std::error_code ec;
+  const fs::path root = fs::weakly_canonical(fs::path(m_staticRoot), ec);
+  if (ec) {
+    return notFound();
+  }
+  const fs::path resolved = fs::weakly_canonical(root / relative, ec);
+  if (ec) {
+    return notFound();
+  }
+
+  auto mismatch =
+      std::mismatch(root.begin(), root.end(), resolved.begin(), resolved.end());
+  if (mismatch.first != root.end()) {
+    spdlog::warn("Blocked static file request outside the static root");
+    return notFound();
+  }
+
+  if (!fs::is_regular_file(resolved, ec) || ec) {
+    return notFound();
+  }
+
+  std::ifstream file(resolved, std::ios::binary);
+  if (!file) {
+    return notFound();
   }
 
   std::string content((std::istreambuf_iterator<char>(file)),
@@ -1263,7 +1840,7 @@ RestAPIServer::handleStaticFile(const std::string& path) {
 
   http::response<http::string_body> res{http::status::ok, 11};
   res.set(http::field::server, "PinnacleMM-Visualization/1.0");
-  res.set(http::field::content_type, getContentType(path));
+  res.set(http::field::content_type, getContentType(resolved.string()));
   res.body() = content;
   res.prepare_payload();
   return res;
@@ -1469,14 +2046,36 @@ bool VisualizationServer::initialize() {
   try {
     // Initialize WebSocket handler
     m_webSocketHandler = std::make_shared<WebSocketHandler>(m_collector);
-    if (!m_webSocketHandler->initialize(m_config.webSocketPort)) {
+    AccessPolicy policy;
+    policy.bindAddress = m_config.bindAddress;
+    policy.allowedOrigins = m_config.allowedOrigins;
+    policy.authToken = m_config.authToken;
+    policy.dashboardPort = m_config.restApiPort;
+
+    boost::system::error_code addressEc;
+    auto bindAddress = net::ip::make_address(policy.bindAddress, addressEc);
+    if (addressEc) {
+      spdlog::error("Invalid visualization bind address: {}",
+                    policy.bindAddress);
+      return false;
+    }
+    if (!bindAddress.is_loopback() && policy.authToken.empty()) {
+      spdlog::warn("Visualization servers are listening on {} without an "
+                   "access token: anyone who can reach this address can read "
+                   "positions, P&L and risk state. Set PINNACLE_VIZ_TOKEN or "
+                   "bind to 127.0.0.1.",
+                   policy.bindAddress);
+    }
+
+    if (!m_webSocketHandler->initialize(m_config.webSocketPort, policy)) {
       spdlog::error("Failed to initialize WebSocket handler");
       return false;
     }
 
     // Initialize REST API server
     m_restApiServer = std::make_shared<RestAPIServer>(m_collector);
-    if (!m_restApiServer->initialize(m_config.restApiPort)) {
+    if (!m_restApiServer->initialize(m_config.restApiPort, policy,
+                                     m_config.staticFilesPath)) {
       spdlog::error("Failed to initialize REST API server");
       return false;
     }

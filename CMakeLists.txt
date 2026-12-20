@@ -45,11 +45,11 @@ set(Boost_USE_MULTITHREADED ON)
 set(Boost_USE_STATIC_RUNTIME OFF)
 
 # First try the modern CONFIG mode
-find_package(Boost 1.72 QUIET CONFIG COMPONENTS system filesystem
+find_package(Boost 1.73 QUIET CONFIG COMPONENTS system filesystem
                                                 program_options)
 if(NOT Boost_FOUND)
   # Fallback to legacy FindBoost module
-  find_package(Boost 1.72 REQUIRED COMPONENTS system filesystem program_options)
+  find_package(Boost 1.73 REQUIRED COMPONENTS system filesystem program_options)
 endif()
 
 # Create modern targets if they don't exist (for legacy FindBoost)
@@ -276,7 +276,13 @@ target_link_libraries(
 # Compile definitions for real WebSocket implementation
 # target_compile_definitions(exchange PRIVATE USE_WEBSOCKET_STUB )
 
-# Add TBB linking if enabled
+# Add TBB linking if enabled core's order router creates exchange connectors,
+# and exchange uses core, so the two static libraries depend on each other.
+# Declare it: otherwise a target that links core alone fails whenever the linker
+# happens to pull in the order router (it does with GCC 15's libstdc++ and
+# GoogleTest).
+target_link_libraries(core PUBLIC exchange)
+
 if(USE_TBB)
   target_link_libraries(core PUBLIC ${TBB_LIBRARIES})
 endif()
@@ -449,6 +455,20 @@ if(BUILD_TESTS)
     OpenSSL::SSL
     OpenSSL::Crypto)
   add_test(NAME CertificatePinnerTests COMMAND certificate_pinner_tests)
+
+  # Security tests - credential store encryption, input validation, rate
+  # limiting
+  add_executable(security_tests tests/unit/SecurityTests.cpp)
+  target_link_libraries(
+    security_tests
+    core
+    exchange
+    GTest::gtest_main
+    GTest::gtest
+    Threads::Threads
+    OpenSSL::SSL
+    OpenSSL::Crypto)
+  add_test(NAME SecurityTests COMMAND security_tests)
 
   # FIX Protocol tests - Tests factory patterns, configuration, and core FIX
   # integration

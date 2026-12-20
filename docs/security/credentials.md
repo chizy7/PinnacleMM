@@ -13,7 +13,7 @@ The credential management system consists of several key components:
 1. **ApiCredentials Class**: Manages encrypted API keys, secrets, and passphrases
 2. **SecureConfig**: Handles loading and saving encrypted configuration data
 3. **Master Password**: Single key used to encrypt/decrypt all credentials
-4. **Encryption Engine**: Uses AES-256-GCM for secure encryption
+4. **Encryption Engine**: AES-256-GCM authenticated encryption with a PBKDF2-derived key
 
 ### Security Principles
 
@@ -26,34 +26,42 @@ PinnacleMM follows these security principles for API key management:
 
 ## Encryption Details
 
-PinnacleMM uses the following encryption techniques:
-
-- **Algorithm**: AES-256-CBC (Cipher Block Chaining)
-- **Key Derivation**: PBKDF2 with 100,000 iterations (increased from 10,000)
-- **Salt**: Unique 32-byte random salt per file (replaces fixed salt vulnerability)
-- **Initialization Vector**: Random 16-byte IV for each encryption
+- **Algorithm**: AES-256-GCM (authenticated encryption). A wrong password or any modification of the file is detected and the file is rejected; nothing is decrypted from a file that fails the check.
+- **Key Derivation**: PBKDF2-HMAC-SHA256, 600,000 iterations. The count is stored in the file so it can be raised later.
+- **Salt**: Unique 32-byte random salt per save
+- **Nonce**: Random 12-byte nonce per save
+- **Header binding**: The format version, iteration count and salt are authenticated together with the ciphertext, so they cannot be altered or downgraded.
+- **File handling**: Written to a temporary file with mode `0600`, flushed to disk, then renamed over the store, so a crash cannot leave a half-written file. A store found with group/other permissions is tightened to `0600` when opened.
 - **Secure Input**: Password masking with platform-specific terminal control
-- **Memory Security**: Secure memory clearing using volatile operations
-- **Input Validation**: Comprehensive validation preventing injection attacks
+- **Memory Security**: Derived keys, decrypted buffers, stored values and the entered passwords are overwritten (`OPENSSL_cleanse`) when no longer needed. The master password is not retained after the store has been opened. This reduces exposure; it cannot guarantee that no copy remains (for example in swapped-out pages).
 
-The encryption implementation uses OpenSSL for cryptographic operations.
+The encryption implementation uses OpenSSL's EVP interface (`exchange/connector/SecureConfig.cpp`).
+
+### Master Password
+
+`--setup-credentials` requires a master password of at least 8 characters containing upper case, lower case, a digit and a special character. The password is the only protection for the stored keys if the file is ever copied, so longer is better.
 
 ## Credential Storage Format
 
-Encrypted credentials are stored in the following format:
-
 ```json
 {
-  "data": "base64-encoded-ciphertext",
+  "version": 2,
+  "cipher": "AES-256-GCM",
+  "kdf": "PBKDF2-HMAC-SHA256",
+  "iterations": 600000,
   "salt": "base64-encoded-32-byte-salt",
+  "data": "base64(nonce || ciphertext || tag)",
   "timestamp": "ISO-8601-timestamp"
 }
 ```
 
-Each component serves a specific purpose:
-- **data**: Base64-encoded encrypted credentials (includes 16-byte IV + ciphertext)
-- **salt**: Base64-encoded 32-byte random salt unique per file
-- **timestamp**: Creation timestamp for audit purposes
+- **data**: 12-byte nonce, the encrypted credentials, and the 16-byte authentication tag
+- **salt**: random salt unique per save
+- **timestamp**: informational only (not authenticated)
+
+### Files From Older Versions
+
+Stores written before the authenticated format (no `version` field: AES-256-CBC, 100,000 PBKDF2 iterations) are still readable. The first time such a store is opened in live mode with the correct password it is rewritten in the current format, and this is logged. Older builds cannot read the upgraded file. Until a legacy file has been upgraded it has no integrity protection, so upgrade stores promptly and do not keep old copies around.
 
 ## API Credential Setup
 
@@ -71,20 +79,23 @@ When setting up API credentials for the first time:
 ```bash
 $ ./pinnaclemm --setup-credentials
 
-Create master password: **********
-Confirm master password: **********
+=== PinnacleMM API Credential Setup ===
 
-Setting up exchange credentials
--------------------------------
+Enter master password (used to encrypt all API credentials):
 
-Exchange [coinbase, kraken, binance, gemini, bitstamp]: coinbase
-API Key: ****************************************
-API Secret: ****************************************
-API Passphrase (if required): ********
-
-Credentials saved successfully.
-Add another exchange? [y/n]: n
+--- coinbase Configuration ---
+Configure coinbase credentials? (y/n): y
+Enter API Key: ...
+Enter API Secret:
+Enter Passphrase (required for coinbase):
+✓ coinbase credentials configured successfully
+...
+✓ Configuration saved to .../config/secure_config.json
 ```
+
+Secrets are not echoed. API keys containing whitespace or control characters are rejected rather than stored.
+
+> **Note:** setup writes a new store. Credentials for exchanges you skip are not carried over from an existing store.
 
 ### Using Stored Credentials
 
@@ -137,36 +148,6 @@ public:
 };
 ```
 
-### Encryption Implementation
-
-The encryption and decryption functions use OpenSSL's EVP interface:
-
-```cpp
-// Encrypt data using AES-256-GCM
-std::vector<unsigned char> encrypt(const std::string& plaintext, const std::array<unsigned char, 32>& key) {
-    // Generate a random IV (Initialization Vector)
-    std::vector<unsigned char> iv(12); // 96 bits for GCM
-    if (RAND_bytes(iv.data(), iv.size()) != 1) {
-        throw std::runtime_error("Failed to generate random IV");
-    }
-
-    // Initialize encryption context
-    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
-    if (!ctx) {
-        throw std::runtime_error("Failed to create encryption context");
-    }
-
-    // Initialize encryption
-    if (EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, key.data(), iv.data()) != 1) {
-        EVP_CIPHER_CTX_free(ctx);
-        throw std::runtime_error("Failed to initialize encryption");
-    }
-
-    // Encrypt data
-    // [...]
-}
-```
-
 ## Best Practices for Users
 
 As a user of PinnacleMM, follow these guidelines to keep your API credentials secure:
@@ -197,7 +178,7 @@ PinnacleMM now supports live market data from Coinbase Pro WebSocket feeds:
 - **Real-time ticker updates**: Live BTC-USD prices (~$109,200+)
 - **WebSocket connectivity**: Secure SSL/TLS connection using Boost.Beast
 - **Data processing**: Multiple market updates per second with volume data
-- **Automatic reconnection**: Robust connection handling for 24/7 operation
+- **Verified TLS**: The exchange certificate is validated against the system trust store and the endpoint hostname; optional public-key pinning (see [Certificate Pinning](./CERTIFICATE_PINNING.md))
 
 ### Getting Coinbase Pro API Credentials
 
@@ -225,25 +206,38 @@ PinnacleMM now supports live market data from Coinbase Pro WebSocket feeds:
 
 ### Security Notes for Live Trading
 
-- **Credential Encryption**: All API keys encrypted with AES-256-CBC + 100,000 PBKDF2 iterations + unique salt
-- **Master Password**: Required for each live session, never stored, secure input with masking
-- **Input Validation**: All user inputs validated and sanitized
-- **Rate Limiting**: API operations protected with configurable rate limits
-- **Audit Logging**: All security events logged for monitoring
-- **Certificate Pinning**: WebSocket connections use certificate pinning
+- **Credential Encryption**: API keys encrypted with AES-256-GCM, key derived with PBKDF2 (600,000 iterations, unique salt); store file is owner-only (`0600`)
+- **Master Password**: Required for each live session, never stored, masked on input, wiped from memory once the store is open
+- **TLS**: Certificate chain and hostname are always verified; TLS 1.2+ only; plain `ws://` endpoints are refused
+- **Certificate Pinning**: Optional, configured in `config/certificate_pins.json`; no pins are built in
+- **Logging**: Subscription messages (which carry the signed JWT) are never logged; received payloads are logged truncated at debug level only
+- **Input Validation**: Command line values (symbols, exchange, paths, ports) and credential setup input are validated before use
+- **Rate Limiting**: The visualization REST API and WebSocket endpoint are rate limited per client address
+- **Audit Logging**: Security events are logged to `logs/audit.log`
 - **Minimal Permissions**: Only "View" permissions needed for market data
 - **No Trading**: Current implementation is market data only (no order execution)
 
-## Future Security Enhancements
+### Visualization Dashboard Exposure
 
-Recently implemented security enhancements:
+The dashboard servers (`--enable-visualization`) expose positions, P&L and risk state and have no user accounts:
 
-1. **Enhanced Encryption**: Upgraded to unique salt generation and 100,000 PBKDF2 iterations
-2. **Secure Input**: Password masking and secure memory clearing
-3. **Input Validation**: Comprehensive validation framework preventing attacks
-4. **Audit Logging**: Complete security event logging system
-5. **Rate Limiting**: Configurable rate limiting for API operations
-6. **Certificate Pinning**: SSL certificate validation for WebSocket connections
+- They listen on `127.0.0.1` by default. `--viz-bind 0.0.0.0` exposes them to the network.
+- Set the `PINNACLE_VIZ_TOKEN` environment variable to require a token for the API and the WebSocket . The REST API takes it in the `Authorization: Bearer <token>` header only; the WebSocket also accepts `?token=<token>`, because browsers cannot set headers there. Open the dashboard as `http://host:8081/?token=<token>`. Health and readiness probes and the static dashboard files stay open. A warning is logged when listening on a non-loopback address without a token.
+- Five wrong tokens from one client address within 15 minutes lock that address out for 5 minutes (HTTP 429), including for the correct token; after that the address gets a fresh five attempts. A request with no token at all is refused but not counted. Requests a browser makes on behalf of another website are refused (403) before the token is examined, and because the REST API ignores tokens in the URL, a web page cannot use up your attempts by embedding API links. Clients that share one address (for example behind a reverse proxy) share the lockout.
+- Browser access is limited to the dashboard itself: the WebSocket only accepts the `Origin` `http://<host>:<viz-api-port>`, and both servers check the `Host` header. Other websites, DNS rebinding pages and pages served from other local ports cannot read the data through your browser. Use `--viz-allowed-origins` to allow a reverse-proxy hostname, or `null` for a dashboard opened from `file://`.
+- In a container the loopback default is not reachable through published ports or Kubernetes probes; pass `--viz-bind 0.0.0.0` there and set `PINNACLE_VIZ_TOKEN`.
+- Traffic is plain HTTP/WS. Put a TLS-terminating reverse proxy in front before exposing it beyond a trusted network; the token is otherwise sent in the clear.
+
+## Security Enhancements
+
+Implemented:
+
+1. **Authenticated credential encryption** with atomic, owner-only storage
+2. **Secure Input**: Password masking and memory clearing
+3. **TLS hostname verification** and optional public-key pinning for exchange connections
+4. **Input Validation** of command line and setup input
+5. **Audit Logging** of security events
+6. **Rate Limiting** and access controls on the visualization servers
 
 Planned future improvements:
 

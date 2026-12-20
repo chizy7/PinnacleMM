@@ -9,6 +9,21 @@
 namespace pinnacle {
 namespace utils {
 
+namespace {
+// std::regex backtracks recursively, so matching attacker-sized input can
+// exhaust the stack. Nothing legitimate that goes through the pattern checks
+// is anywhere near this long.
+constexpr size_t kMaxPatternInputLength = 4096;
+constexpr size_t kMaxPathLength = 4096;
+
+std::string toLowerAscii(const std::string& input) {
+  std::string result = input;
+  std::transform(result.begin(), result.end(), result.begin(),
+                 [](unsigned char c) { return std::tolower(c); });
+  return result;
+}
+} // namespace
+
 // Security patterns initialization
 const std::vector<std::regex> InputValidator::SQL_INJECTION_PATTERNS = {
     std::regex(
@@ -28,13 +43,6 @@ const std::vector<std::regex> InputValidator::XSS_PATTERNS = {
     std::regex(R"(<iframe\b)", std::regex_constants::icase),
     std::regex(R"(<object\b)", std::regex_constants::icase),
     std::regex(R"(<embed\b)", std::regex_constants::icase)};
-
-const std::vector<std::regex> InputValidator::PATH_TRAVERSAL_PATTERNS = {
-    std::regex(R"(\.\./)", std::regex_constants::icase),
-    std::regex(R"(\.\.\\)", std::regex_constants::icase),
-    std::regex(R"(%2e%2e%2f)", std::regex_constants::icase),
-    std::regex(R"(%252e%252e%252f)", std::regex_constants::icase),
-    std::regex(R"(\.\.%2f)", std::regex_constants::icase)};
 
 ValidationResult
 InputValidator::validateString(const std::string& input, size_t minLength,
@@ -107,10 +115,13 @@ ValidationResult InputValidator::validateSymbol(const std::string& symbol) {
     return ValidationResult(false, "Symbol too long (maximum 20 characters)");
   }
 
+  if (!std::isalnum(static_cast<unsigned char>(symbol.front()))) {
+    return ValidationResult(false, "Symbol must start with a letter or digit");
+  }
+
   for (char c : symbol) {
     if (!isValidSymbolChar(c)) {
-      return ValidationResult(false, "Symbol contains invalid character: '" +
-                                         std::string(1, c) + "'");
+      return ValidationResult(false, "Symbol contains invalid character");
     }
   }
 
@@ -160,9 +171,8 @@ ValidationResult InputValidator::validateOrderId(const std::string& orderId) {
 
   // Allow alphanumeric, hyphens, and underscores
   for (char c : orderId) {
-    if (!std::isalnum(c) && c != '-' && c != '_') {
-      return ValidationResult(false, "Order ID contains invalid character: '" +
-                                         std::string(1, c) + "'");
+    if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_') {
+      return ValidationResult(false, "Order ID contains invalid character");
     }
   }
 
@@ -189,6 +199,10 @@ ValidationResult InputValidator::validateUrl(const std::string& url) {
 }
 
 ValidationResult InputValidator::validateIPAddress(const std::string& ip) {
+  if (ip.length() > 15) {
+    return ValidationResult(false, "Invalid IP address format");
+  }
+
   std::regex ipPattern(R"(^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$)");
   if (!std::regex_match(ip, ipPattern)) {
     return ValidationResult(false, "Invalid IP address format");
@@ -230,13 +244,16 @@ ValidationResult InputValidator::validateApiKey(const std::string& apiKey) {
     return ValidationResult(false, "API key too short");
   }
 
-  if (apiKey.length() > 256) {
+  if (apiKey.length() > 512) {
     return ValidationResult(false, "API key too long");
   }
 
-  // Check for basic format (alphanumeric + some special chars)
+  // Exchanges issue keys in several shapes (hex, base64 with '+' and '/',
+  // path-like key names), so accept any visible ASCII and reject whitespace,
+  // control characters and non-ASCII bytes.
   for (char c : apiKey) {
-    if (!std::isalnum(c) && c != '-' && c != '_' && c != '.' && c != '=') {
+    if (!std::isgraph(static_cast<unsigned char>(c)) ||
+        static_cast<unsigned char>(c) > 126) {
       return ValidationResult(false, "API key contains invalid character");
     }
   }
@@ -264,33 +281,40 @@ ValidationResult InputValidator::validateJson(const std::string& jsonStr) {
   }
 }
 
-ValidationResult InputValidator::validateFilePath(const std::string& path) {
+ValidationResult InputValidator::validateFilePath(const std::string& path,
+                                                  bool allowParentRefs) {
   if (path.empty()) {
     return ValidationResult(false, "File path cannot be empty");
   }
 
-  // Check for path traversal
-  auto traversalResult = checkForPathTraversal(path);
-  if (!traversalResult.valid) {
-    return traversalResult;
+  if (path.length() > kMaxPathLength) {
+    return ValidationResult(false, "File path too long");
   }
 
-  try {
-    boost::filesystem::path p(path);
-    if (!p.is_absolute() && path[0] != '.') {
-      // Allow relative paths starting with ./
-      return ValidationResult(false, "Path must be absolute or start with ./");
+  // Embedded NUL or control characters truncate or corrupt the path once it
+  // reaches the C library
+  for (char c : path) {
+    unsigned char uc = static_cast<unsigned char>(c);
+    if (uc < 0x20 || uc == 0x7f) {
+      return ValidationResult(false, "File path contains control characters");
     }
-
-    return ValidationResult(true);
-  } catch (const std::exception& e) {
-    return ValidationResult(false,
-                            "Invalid file path: " + std::string(e.what()));
   }
+
+  // Paths that come from the operator (command line) may legitimately point
+  // outside the working directory; paths from untrusted input may not.
+  if (!allowParentRefs) {
+    auto traversalResult = checkForPathTraversal(path);
+    if (!traversalResult.valid) {
+      return traversalResult;
+    }
+  }
+
+  return ValidationResult(true);
 }
 
-ValidationResult InputValidator::validateConfigPath(const std::string& path) {
-  auto fileResult = validateFilePath(path);
+ValidationResult InputValidator::validateConfigPath(const std::string& path,
+                                                    bool allowParentRefs) {
+  auto fileResult = validateFilePath(path, allowParentRefs);
   if (!fileResult.valid) {
     return fileResult;
   }
@@ -315,8 +339,8 @@ std::string InputValidator::sanitizeString(const std::string& input) {
   result.reserve(input.length());
 
   for (char c : input) {
-    if (std::isprint(c) && c != '<' && c != '>' && c != '&' && c != '"' &&
-        c != '\'') {
+    if (std::isprint(static_cast<unsigned char>(c)) && c != '<' && c != '>' &&
+        c != '&' && c != '"' && c != '\'') {
       result += c;
     } else {
       result += '_'; // Replace suspicious characters
@@ -329,9 +353,21 @@ std::string InputValidator::sanitizeString(const std::string& input) {
 std::string InputValidator::sanitizeFilePath(const std::string& path) {
   std::string result = path;
 
-  // Remove any path traversal attempts
-  result = std::regex_replace(result, std::regex(R"(\.\./?)"), "");
-  result = std::regex_replace(result, std::regex(R"(\.\.\\?)"), "");
+  if (result.length() > kMaxPathLength) {
+    result.resize(kMaxPathLength);
+  }
+
+  // Remove any path traversal attempts. Repeat until nothing changes:
+  // removing ".." from "..../" would otherwise leave a new "../" behind.
+  size_t pos;
+  while ((pos = result.find("..")) != std::string::npos) {
+    size_t len = 2;
+    if (pos + 2 < result.size() &&
+        (result[pos + 2] == '/' || result[pos + 2] == '\\')) {
+      len = 3;
+    }
+    result.erase(pos, len);
+  }
 
   // Remove null bytes
   result.erase(std::remove(result.begin(), result.end(), '\0'), result.end());
@@ -345,7 +381,7 @@ std::string InputValidator::sanitizeSymbol(const std::string& symbol) {
 
   for (char c : symbol) {
     if (isValidSymbolChar(c)) {
-      result += std::toupper(c);
+      result += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     }
   }
 
@@ -366,13 +402,14 @@ ValidationResult InputValidator::validatePassword(const std::string& password) {
   bool hasUpper = false, hasLower = false, hasDigit = false, hasSpecial = false;
 
   for (char c : password) {
-    if (std::isupper(c))
+    unsigned char uc = static_cast<unsigned char>(c);
+    if (std::isupper(uc))
       hasUpper = true;
-    else if (std::islower(c))
+    else if (std::islower(uc))
       hasLower = true;
-    else if (std::isdigit(c))
+    else if (std::isdigit(uc))
       hasDigit = true;
-    else if (std::ispunct(c))
+    else if (std::ispunct(uc))
       hasSpecial = true;
   }
 
@@ -386,6 +423,10 @@ ValidationResult InputValidator::validatePassword(const std::string& password) {
 
 ValidationResult
 InputValidator::checkForSqlInjection(const std::string& input) {
+  if (input.length() > kMaxPatternInputLength) {
+    return ValidationResult(false, "Input too long");
+  }
+
   for (const auto& pattern : SQL_INJECTION_PATTERNS) {
     if (std::regex_search(input, pattern)) {
       spdlog::warn("Potential SQL injection attempt detected: {}",
@@ -399,6 +440,10 @@ InputValidator::checkForSqlInjection(const std::string& input) {
 }
 
 ValidationResult InputValidator::checkForXss(const std::string& input) {
+  if (input.length() > kMaxPatternInputLength) {
+    return ValidationResult(false, "Input too long");
+  }
+
   for (const auto& pattern : XSS_PATTERNS) {
     if (std::regex_search(input, pattern)) {
       spdlog::warn("Potential XSS attempt detected: {}", input.substr(0, 50));
@@ -412,12 +457,35 @@ ValidationResult InputValidator::checkForXss(const std::string& input) {
 
 ValidationResult
 InputValidator::checkForPathTraversal(const std::string& path) {
-  for (const auto& pattern : PATH_TRAVERSAL_PATTERNS) {
-    if (std::regex_search(path, pattern)) {
-      spdlog::warn("Potential path traversal attempt detected: {}", path);
-      return ValidationResult(false,
-                              "Path contains potential traversal patterns");
+  const ValidationResult rejected(false,
+                                  "Path contains potential traversal patterns");
+
+  if (path.length() > kMaxPathLength || path.find('\0') != std::string::npos) {
+    return rejected;
+  }
+
+  // Encoded dots or separators have no business in a path that is about to be
+  // used on the filesystem; they only appear when a caller forgot to decode.
+  const std::string lower = toLowerAscii(path);
+  for (const char* encoded : {"%2e", "%2f", "%5c", "%25"}) {
+    if (lower.find(encoded) != std::string::npos) {
+      spdlog::warn("Potential path traversal attempt detected");
+      return rejected;
     }
+  }
+
+  // Any ".." component, with either separator, including a trailing one
+  size_t start = 0;
+  while (start <= path.size()) {
+    size_t end = path.find_first_of("/\\", start);
+    if (end == std::string::npos) {
+      end = path.size();
+    }
+    if (path.compare(start, end - start, "..") == 0) {
+      spdlog::warn("Potential path traversal attempt detected");
+      return rejected;
+    }
+    start = end + 1;
   }
 
   return ValidationResult(true);
@@ -435,7 +503,8 @@ bool InputValidator::containsOnlyAllowedChars(const std::string& input,
 }
 
 bool InputValidator::isValidSymbolChar(char c) {
-  return std::isalnum(c) || c == '-' || c == '_' || c == '/';
+  return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' ||
+         c == '/';
 }
 
 std::unordered_set<std::string> InputValidator::getSupportedExchanges() {

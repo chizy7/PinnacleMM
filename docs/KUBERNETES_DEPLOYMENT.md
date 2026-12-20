@@ -204,7 +204,7 @@ kubectl port-forward -n pinnaclemm svc/pinnaclemm-ws 8080:8080 &
 kubectl port-forward -n pinnaclemm svc/pinnaclemm-api 8081:8081 &
 ```
 
-Then open `visualization/static/index.html` in your browser.
+Then open `http://localhost:8081/` in your browser. The container image includes the dashboard files under `/app/visualization/static`, and the process runs from `/app`, so no extra volume is needed. The dashboard is only served when the container is started with `--enable-visualization`.
 
 ### Key Endpoints
 

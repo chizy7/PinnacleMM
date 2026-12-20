@@ -55,7 +55,7 @@ PinnacleMM is an ultra-low latency market making system designed for high-freque
 - **Live Coinbase Pro WebSocket integration** with real-time BTC-USD market data
 - **Real-time ticker data processing** - Live prices: $109,229-$109,232
 - **Production-ready WebSocket client** using Boost.Beast with SSL/TLS
-- **Secure credential management** with AES-256-CBC encryption + PBKDF2
+- **Secure credential management** with AES-256-GCM authenticated encryption + PBKDF2
 - **Interactive credential setup utility** with master password protection
 - **Live market data verification** - 4,554+ BTC daily volume, multiple updates/second
 - **Robust connection handling** with automatic reconnection logic
