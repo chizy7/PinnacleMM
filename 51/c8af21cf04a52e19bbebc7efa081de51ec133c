@@ -1,0 +1,335 @@
+.dockerignore
+  s_f6849f7d1a3a4a::t_8a89580b14b754 21-29
+.github/workflows/ci.yml
+  s_f6849f7d1a3a4a::t_fbad3c8ddc9070 53-55,71-73,75-79
+  s_f6849f7d1a3a4a::t_9987414e04c749 154
+.github/workflows/dependabot.yml
+  s_f6849f7d1a3a4a::t_0ccd1231967e66 5,7-8,13-19,21-25,27-29,38-39,41,45,48-49,51,53-55
+  s_f6849f7d1a3a4a::t_8a89580b14b754 26,30-37,42-43
+CMakeLists.txt
+  s_f6849f7d1a3a4a::t_79f83de49ac3b3 453-466
+Dockerfile
+  s_f6849f7d1a3a4a::t_fdf0247c1093a6 59
+core/utils/CertificatePinner.cpp
+  s_f6849f7d1a3a4a::t_5789d88a8af1bb 13,15-22,27-37,43-48,50-53,55-56,58-69,71-72,74-82,84-91,94-99,103,105-107,110-112,148,161,194,198-201,203,223-226,229,239
+core/utils/CertificatePinner.h
+  s_f6849f7d1a3a4a::t_5789d88a8af1bb 4,16-27,47,62-67,71-83,85-95,118,125,138,147-148,153
+core/utils/InputValidator.cpp
+  s_f6849f7d1a3a4a::t_0df096d12d7dfa 12-26,118-121,124,174-175,202-205,247,251-253,255-256,284-285,290-291,294-299,301,303-309,311-312,315-317,342,356-370,384,405-406,408,410,412,426-429,443-446,460-462,464-486,488,506-507
+  s_f6849f7d1a3a4a::t_4d30cd81513cb9 343,463
+core/utils/InputValidator.h
+  s_f6849f7d1a3a4a::t_0df096d12d7dfa 3,67-73
+core/utils/RateLimiter.cpp
+  s_f6849f7d1a3a4a::t_0df096d12d7dfa 54-64,66-93,96-100,104,111-112,114-123,128,130-139,142-146,179,212-213,215-217,228,272-276,279-290
+  s_f6849f7d1a3a4a::t_32473a0bd1822e 94-95
+  s_f6849f7d1a3a4a::t_4d30cd81513cb9 229
+core/utils/RateLimiter.h
+  s_f6849f7d1a3a4a::t_0df096d12d7dfa 3,5,112-119,143-145,215,222,230-233,238
+docs/KUBERNETES_DEPLOYMENT.md
+  s_f6849f7d1a3a4a::t_626e76d3b8a2b6 207
+docs/ROADMAP.md
+  s_f6849f7d1a3a4a::t_626e76d3b8a2b6 58
+docs/STRATEGY_PERFORMANCE_VISUALIZATION.md
+  s_f6849f7d1a3a4a::t_626e76d3b8a2b6 104
+  s_f6849f7d1a3a4a::t_4d30cd81513cb9 490-495
+docs/WEBSOCKET_TESTING.md
+  s_f6849f7d1a3a4a::t_626e76d3b8a2b6 117
+docs/architecture/persistence.md
+  s_f6849f7d1a3a4a::t_626e76d3b8a2b6 200,224
+docs/architecture/system_overview.md
+  s_f6849f7d1a3a4a::t_626e76d3b8a2b6 73
+docs/exchange/connector_guide.md
+  s_f6849f7d1a3a4a::t_626e76d3b8a2b6 237,502,509,524,564
+docs/security/CERTIFICATE_PINNING.md
+  s_f6849f7d1a3a4a::t_3dcc890f1c7b78 1,5,7-8,10,12,14,16,18-20,22,24,26-32,34,40,43-44,51-53,55,57,59-63,65,67,69-70,73,75-86,88,90,92-94,96,98,100-102,105,107,109,111,113,115,117,119,121,123,128-130,132-135,137-138,141,145-146,148-149
+docs/security/credentials.md
+  s_f6849f7d1a3a4a::t_626e76d3b8a2b6 16,29-34,36,38,40,42-44,48-51,53,58-64,82,84,86-93,96-99,181,209-216,220-226,228-230,232,234-239
+  s_f6849f7d1a3a4a::t_8956b1858fad55 227
+docs/user_guide/getting_started.md
+  s_f6849f7d1a3a4a::t_626e76d3b8a2b6 93,262
+exchange/connector/ExchangeConnectorFactory.cpp
+  s_f6849f7d1a3a4a::t_a77a7eb5231e88 37-39,61-72,177,185,204-205,216
+  s_f6849f7d1a3a4a::t_8b63f4fe232204 122-139
+exchange/connector/ExchangeConnectorFactory.h
+  s_f6849f7d1a3a4a::t_a77a7eb5231e88 35,42-45
+exchange/connector/SecureConfig.cpp
+  s_f6849f7d1a3a4a::t_a77a7eb5231e88 5-6,9,12-19,27-50,53-88,91-154,157-209,212-369,372-376,380,382-386,398,401-402,404-455,457-458,465,467-469,471-473,479,481,484-488,490,493,503,509-510,512-542,545,547,552,565-569,600,612,614,626-628
+  s_f6849f7d1a3a4a::t_4d30cd81513cb9 51-52,89-90,155-156,210-211
+exchange/connector/SecureConfig.h
+  s_f6849f7d1a3a4a::t_a77a7eb5231e88 19-22,100-116,130-132
+exchange/connector/WebSocketMarketDataFeed.cpp
+  s_f6849f7d1a3a4a::t_8b63f4fe232204 2,125-127,129-134,139-140,262-263,265,268-269,278-286,316-322,331-333,363-403,472-475,511-513
+  s_f6849f7d1a3a4a::t_4d30cd81513cb9 136-137,266-267
+  s_f6849f7d1a3a4a::t_0473d53346c709 335-338,341,348,354
+exchange/connector/WebSocketMarketDataFeed.h
+  s_f6849f7d1a3a4a::t_8b63f4fe232204 21-23,108-118,140,176
+main.cpp
+  s_f6849f7d1a3a4a::t_ef0dc75a5720cb 12,70-79,113-118,120-122,124-138,140-143,172-174,225-229,231-233,304-312,315-350,764-778,803-810,832-836
+  s_f6849f7d1a3a4a::t_4d30cd81513cb9 34,230,313-314
+tests/unit/CertificatePinnerTest.cpp
+  s_f6849f7d1a3a4a::t_4d30cd81513cb9 3
+  s_f6849f7d1a3a4a::t_79f83de49ac3b3 8,25-38,42-44,46,48-53,134,136-139,142-147,149,152-154,156-159,161-163,165-166,168-172,174-175,177,179-181,183-187,190-191,194-200,202-204,206-207,209-212,214-218,220-222,224-225,229-232,234-238,240-243,246-279,282-283,288,290-292,294-298,300
+  s_f6849f7d1a3a4a::t_14e3640a939074 39-41,45,47
+tests/unit/SecurityTests.cpp
+  s_f6849f7d1a3a4a::t_5741a89377aede 1-2,4-5,7,9-14,16-125,128-319,353-379,382-416,420-432,435-548
+  s_f6849f7d1a3a4a::t_1d9ccebd9780a2 3,320-321,326-352
+  s_f6849f7d1a3a4a::t_4d30cd81513cb9 6,8,126-127,322-325,380-381,417-419,433-434
+  s_f6849f7d1a3a4a::t_79f83de49ac3b3 15
+tests/unit/WebServerTests.cpp
+  s_f6849f7d1a3a4a::t_79f83de49ac3b3 3-4,6,377-498,503-506,509-516,520-530,535-537,542-550,553-611,614-642
+  s_f6849f7d1a3a4a::t_4d30cd81513cb9 499-502,507-508,517-519,531-534,538-541,551-552,612-613
+visualization/WebServer.cpp
+  s_f6849f7d1a3a4a::t_106db1620c88c3 6-7,11,14,24-36,38-41,44-46,48,63-220,484-562,569-570,574-576,587,591,871,874-877,879-880,1185-1202,1204,1206-1207,1250-1251,1254-1261,1323-1327,1329-1332,1335-1341,1343-1358,1361-1377,1391-1393,1401-1403,1425,1603,1605,1612-1637,1640-1651,1659,1865-1885,1892-1893
+  s_f6849f7d1a3a4a::t_4d30cd81513cb9 17,1328,1342,1359-1360,1638-1639
+  s_f6849f7d1a3a4a::t_0ccd1231967e66 37,42-43,47,49-62
+visualization/WebServer.h
+  s_f6849f7d1a3a4a::t_106db1620c88c3 140-186,207-213,240,244-245,259,290-291,295,299-304,312-313,384-389
+  s_f6849f7d1a3a4a::t_4d30cd81513cb9 318-321
+visualization/static/app.js
+  s_f6849f7d1a3a4a::t_0ccd1231967e66 100-109
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "51c8af21cf04a52e19bbebc7efa081de51ec133c",
+  "branch": "fix/security-hardening",
+  "prompts": {
+    "s_f6849f7d1a3a4a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cca83f1f-9be6-4fbd-a849-932ab9b0dc9a",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:d890ac9a65d2bacac05974cd5417df8721e7fa973c62e8448b238e66525779dd",
+      "total_additions": 3049,
+      "total_deletions": 1393,
+      "accepted_lines": 2937,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_f6849f7d1a3a4a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cca83f1f-9be6-4fbd-a849-932ab9b0dc9a",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:d890ac9a65d2bacac05974cd5417df8721e7fa973c62e8448b238e66525779dd",
+      "stats": {
+        "total_additions": 3049,
+        "total_deletions": 1393,
+        "accepted_lines": 2937,
+        "overriden_lines": 0,
+        "files": {
+          ".dockerignore": {
+            "total_additions": 9,
+            "total_deletions": 0,
+            "accepted_lines": 9,
+            "overriden_lines": 0
+          },
+          ".github/workflows/ci.yml": {
+            "total_additions": 12,
+            "total_deletions": 2,
+            "accepted_lines": 12,
+            "overriden_lines": 0
+          },
+          ".github/workflows/dependabot.yml": {
+            "total_additions": 45,
+            "total_deletions": 66,
+            "accepted_lines": 39,
+            "overriden_lines": 0
+          },
+          "CMakeLists.txt": {
+            "total_additions": 14,
+            "total_deletions": 0,
+            "accepted_lines": 14,
+            "overriden_lines": 0
+          },
+          "Dockerfile": {
+            "total_additions": 2,
+            "total_deletions": 4,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "core/utils/CertificatePinner.cpp": {
+            "total_additions": 91,
+            "total_deletions": 119,
+            "accepted_lines": 90,
+            "overriden_lines": 0
+          },
+          "core/utils/CertificatePinner.h": {
+            "total_additions": 50,
+            "total_deletions": 53,
+            "accepted_lines": 50,
+            "overriden_lines": 0
+          },
+          "core/utils/InputValidator.cpp": {
+            "total_additions": 119,
+            "total_deletions": 50,
+            "accepted_lines": 116,
+            "overriden_lines": 0
+          },
+          "core/utils/InputValidator.h": {
+            "total_additions": 8,
+            "total_deletions": 4,
+            "accepted_lines": 8,
+            "overriden_lines": 0
+          },
+          "core/utils/RateLimiter.cpp": {
+            "total_additions": 102,
+            "total_deletions": 21,
+            "accepted_lines": 100,
+            "overriden_lines": 0
+          },
+          "core/utils/RateLimiter.h": {
+            "total_additions": 20,
+            "total_deletions": 4,
+            "accepted_lines": 20,
+            "overriden_lines": 0
+          },
+          "docs/KUBERNETES_DEPLOYMENT.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "docs/ROADMAP.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "docs/STRATEGY_PERFORMANCE_VISUALIZATION.md": {
+            "total_additions": 7,
+            "total_deletions": 5,
+            "accepted_lines": 7,
+            "overriden_lines": 0
+          },
+          "docs/WEBSOCKET_TESTING.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "docs/architecture/persistence.md": {
+            "total_additions": 2,
+            "total_deletions": 2,
+            "accepted_lines": 2,
+            "overriden_lines": 0
+          },
+          "docs/architecture/system_overview.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "docs/exchange/connector_guide.md": {
+            "total_additions": 5,
+            "total_deletions": 5,
+            "accepted_lines": 5,
+            "overriden_lines": 0
+          },
+          "docs/security/CERTIFICATE_PINNING.md": {
+            "total_additions": 87,
+            "total_deletions": 228,
+            "accepted_lines": 85,
+            "overriden_lines": 0
+          },
+          "docs/security/credentials.md": {
+            "total_additions": 67,
+            "total_deletions": 74,
+            "accepted_lines": 66,
+            "overriden_lines": 0
+          },
+          "docs/user_guide/getting_started.md": {
+            "total_additions": 2,
+            "total_deletions": 2,
+            "accepted_lines": 2,
+            "overriden_lines": 0
+          },
+          "exchange/connector/ExchangeConnectorFactory.cpp": {
+            "total_additions": 39,
+            "total_deletions": 12,
+            "accepted_lines": 38,
+            "overriden_lines": 0
+          },
+          "exchange/connector/ExchangeConnectorFactory.h": {
+            "total_additions": 5,
+            "total_deletions": 2,
+            "accepted_lines": 5,
+            "overriden_lines": 0
+          },
+          "exchange/connector/SecureConfig.cpp": {
+            "total_additions": 495,
+            "total_deletions": 487,
+            "accepted_lines": 486,
+            "overriden_lines": 0
+          },
+          "exchange/connector/SecureConfig.h": {
+            "total_additions": 24,
+            "total_deletions": 26,
+            "accepted_lines": 24,
+            "overriden_lines": 0
+          },
+          "exchange/connector/WebSocketMarketDataFeed.cpp": {
+            "total_additions": 103,
+            "total_deletions": 21,
+            "accepted_lines": 95,
+            "overriden_lines": 0
+          },
+          "exchange/connector/WebSocketMarketDataFeed.h": {
+            "total_additions": 16,
+            "total_deletions": 0,
+            "accepted_lines": 16,
+            "overriden_lines": 0
+          },
+          "main.cpp": {
+            "total_additions": 132,
+            "total_deletions": 20,
+            "accepted_lines": 127,
+            "overriden_lines": 0
+          },
+          "tests/unit/CertificatePinnerTest.cpp": {
+            "total_additions": 166,
+            "total_deletions": 79,
+            "accepted_lines": 158,
+            "overriden_lines": 0
+          },
+          "tests/unit/SecurityTests.cpp": {
+            "total_additions": 562,
+            "total_deletions": 14,
+            "accepted_lines": 548,
+            "overriden_lines": 0
+          },
+          "tests/unit/WebServerTests.cpp": {
+            "total_additions": 295,
+            "total_deletions": 24,
+            "accepted_lines": 269,
+            "overriden_lines": 0
+          },
+          "visualization/WebServer.cpp": {
+            "total_additions": 471,
+            "total_deletions": 57,
+            "accepted_lines": 452,
+            "overriden_lines": 0
+          },
+          "visualization/WebServer.h": {
+            "total_additions": 85,
+            "total_deletions": 6,
+            "accepted_lines": 79,
+            "overriden_lines": 0
+          },
+          "visualization/static/app.js": {
+            "total_additions": 10,
+            "total_deletions": 2,
+            "accepted_lines": 10,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"51c8af21cf04a52e19bbebc7efa081de51ec133c","tree":"8f36aa0e0c83e722979f9b433fcaa682c2b751b5","files":{".dockerignore":"a9218ed0c34dba35b61eaad1d5b0cf5f20baa26c",".github/workflows/ci.yml":"2cb2cb41941bf856933541850cf71864bb95329c",".github/workflows/dependabot.yml":"534d19724898cd463d265fb6e4fa49e45953a983","CMakeLists.txt":"06f611ebc96d0c8d8b9d5dfe2ac40cf510145feb","Dockerfile":"78e45fce8dbd1fa0139e99aa6c146f4bfed58a93","core/utils/CertificatePinner.cpp":"54041895b5b6be6595bac61bee7b6ae2180e7f03","core/utils/CertificatePinner.h":"bbfbe90f674ee223dd1ceb2478c1f5ce29012db5","core/utils/InputValidator.cpp":"6816557aa3e69a41b7d33c6f496f9165763e6e21","core/utils/InputValidator.h":"b3d228b3b881fdade075e5a9168534ccab847968","core/utils/RateLimiter.cpp":"d04fd2d4ec40c2e89724c1bd3adab967a1ed0332","core/utils/RateLimiter.h":"c551986514da6cb39998f7c566d7a0d8c259116e","docs/KUBERNETES_DEPLOYMENT.md":"af8d8493132accdc6fe1eee5a940a9469473999b","docs/ROADMAP.md":"918462ea8947a5115e6e13fc5f940a53dfe40048","docs/STRATEGY_PERFORMANCE_VISUALIZATION.md":"c0a4bf3872512d349b8a05a8da2e323ab0250bc6","docs/WEBSOCKET_TESTING.md":"cb2a2e935619064626816d8e35f59e7aae7021d3","docs/architecture/persistence.md":"429eeef2b46496803931cd7e7af279332c083875","docs/architecture/system_overview.md":"9e6968af3cce19b107071cb8d4d1a1c181a9942f","docs/exchange/connector_guide.md":"8de65bbbd81dad7e48d92e69f5e0876163c3d17a","docs/security/CERTIFICATE_PINNING.md":"b03ccae9ea55ec223e869b036bdd8d318b6fe2f7","docs/security/credentials.md":"3f1685197dc85e3a2a09dff0f600df80f1e72bfb","docs/user_guide/getting_started.md":"a5126c82a4445e01ea5f3945a474eda80eeb4fa6","exchange/connector/ExchangeConnectorFactory.cpp":"e68b660fc387d7c5d5cc8ce2a2a690f83b517646","exchange/connector/ExchangeConnectorFactory.h":"1a5f048a3d6048a76d2eadc0ba0c6699689be5e8","exchange/connector/SecureConfig.cpp":"04905e9c4f833fd1747072c243e1940bb122e87c","exchange/connector/SecureConfig.h":"892364e0fa6db9723fbc3c96e102026d6e10d961","exchange/connector/WebSocketMarketDataFeed.cpp":"7c03b81f81d05070bc8f3f91bd12d07273e912f3","exchange/connector/WebSocketMarketDataFeed.h":"26c5a4293b94550153756d07e5c813d0323b1007","main.cpp":"b805c46487f5b20c610046cf6f45b22dd4a52a12","tests/unit/CertificatePinnerTest.cpp":"34a10ddc356b98e7e730333ea3e0ad6f53d150d0","tests/unit/SecurityTests.cpp":"182c2efcfd21ba5457d00860d0ea53e91dd3e8e5","tests/unit/WebServerTests.cpp":"a6672880ad956dfea7f4c193cf8368beb8c7f87e","visualization/WebServer.cpp":"f8d7f3218eb4900342dfb2a29a9063583f87f119","visualization/WebServer.h":"8f7e94bdb70fac07009469fa275c035e3ce3e9d5","visualization/static/app.js":"616a7de72f1e3143089f362ebe84798c0a7db48c"},"digest":"f63dfbbc2638ebda308680c1e7c301c3c15fcb76f25dfba905e944ba1b518988"}
+}
