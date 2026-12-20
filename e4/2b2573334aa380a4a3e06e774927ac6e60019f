@@ -1,0 +1,209 @@
+.github/workflows/ci.yml
+  s_f6849f7d1a3a4a::t_679c9f019f0789 179-180
+.github/workflows/pre-commit.yml
+  s_f6849f7d1a3a4a::t_679c9f019f0789 15-16
+CMakeLists.txt
+  s_f6849f7d1a3a4a::t_d778cac8b82c6e 48,52
+Dockerfile
+  s_f6849f7d1a3a4a::t_d778cac8b82c6e 121-122
+README.md
+  s_f6849f7d1a3a4a::t_d778cac8b82c6e 64,230
+core/utils/CertificatePinner.cpp
+  s_f6849f7d1a3a4a::t_d778cac8b82c6e 2,116-134,153-162,164-172,175,178,180-184,186-198
+  s_f6849f7d1a3a4a::t_ab3e81775eb6f5 173-174
+docs/KUBERNETES_DEPLOYMENT.md
+  s_f6849f7d1a3a4a::t_d778cac8b82c6e 207
+docs/WEBSOCKET_TESTING.md
+  s_f6849f7d1a3a4a::t_f8ee8b82e54280 18-20,119
+docs/security/CERTIFICATE_PINNING.md
+  s_f6849f7d1a3a4a::t_679c9f019f0789 20
+docs/security/credentials.md
+  s_f6849f7d1a3a4a::t_679c9f019f0789 225-226
+exchange/connector/SecureConfig.cpp
+  s_f6849f7d1a3a4a::t_0fc48bd60c6a15 6
+  s_f6849f7d1a3a4a::t_d778cac8b82c6e 298-302,304-305,332
+exchange/connector/WebSocketMarketDataFeed.cpp
+  s_f6849f7d1a3a4a::t_d778cac8b82c6e 365-371,389,405
+exchange/connector/WebSocketMarketDataFeed.h
+  s_f6849f7d1a3a4a::t_d778cac8b82c6e 140-141,143
+tests/unit/CertificatePinnerTest.cpp
+  s_f6849f7d1a3a4a::t_0fc48bd60c6a15 10
+  s_f6849f7d1a3a4a::t_d778cac8b82c6e 29-39,280-316
+tests/unit/SecurityTests.cpp
+  s_f6849f7d1a3a4a::t_a712bb42530dc0 123-149,152-158
+  s_f6849f7d1a3a4a::t_ab3e81775eb6f5 150-151
+  s_f6849f7d1a3a4a::t_679c9f019f0789 535,537,543,548
+tests/unit/WebServerTests.cpp
+  s_f6849f7d1a3a4a::t_ddde3a7020b4ed 3
+  s_f6849f7d1a3a4a::t_ab3e81775eb6f5 7,531-532
+  s_f6849f7d1a3a4a::t_679c9f019f0789 539,541,660-663,669-670,673-674,676-678,682-687,689-691,695,700-706,708-728,736,738,740-742,747,749,753-754,756,764,766-767,770-772,785-787,790,792-798,801-804,806,808,812,816-817,819
+visualization/WebServer.cpp
+  s_f6849f7d1a3a4a::t_679c9f019f0789 211-269,272-273,279-280,288-290,295,301-309,1526-1531,1533
+visualization/WebServer.h
+  s_f6849f7d1a3a4a::t_679c9f019f0789 14,24,191-223,225-240
+visualization/static/app.js
+  s_f6849f7d1a3a4a::t_d778cac8b82c6e 103-107
+visualization/static/index.html
+  s_f6849f7d1a3a4a::t_d778cac8b82c6e 294,298
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "e42b2573334aa380a4a3e06e774927ac6e60019f",
+  "branch": "fix/security-hardening",
+  "prompts": {
+    "s_f6849f7d1a3a4a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cca83f1f-9be6-4fbd-a849-932ab9b0dc9a",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:1b46cfb2165951c4a19cbb4d5ce362fbde563dcb4a18f57ef35d71956f4ddc5b",
+      "total_additions": 434,
+      "total_deletions": 106,
+      "accepted_lines": 422,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_f6849f7d1a3a4a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cca83f1f-9be6-4fbd-a849-932ab9b0dc9a",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:1b46cfb2165951c4a19cbb4d5ce362fbde563dcb4a18f57ef35d71956f4ddc5b",
+      "stats": {
+        "total_additions": 434,
+        "total_deletions": 106,
+        "accepted_lines": 422,
+        "overriden_lines": 0,
+        "files": {
+          ".github/workflows/ci.yml": {
+            "total_additions": 2,
+            "total_deletions": 1,
+            "accepted_lines": 2,
+            "overriden_lines": 0
+          },
+          ".github/workflows/pre-commit.yml": {
+            "total_additions": 2,
+            "total_deletions": 1,
+            "accepted_lines": 2,
+            "overriden_lines": 0
+          },
+          "CMakeLists.txt": {
+            "total_additions": 2,
+            "total_deletions": 2,
+            "accepted_lines": 2,
+            "overriden_lines": 0
+          },
+          "Dockerfile": {
+            "total_additions": 2,
+            "total_deletions": 0,
+            "accepted_lines": 2,
+            "overriden_lines": 0
+          },
+          "README.md": {
+            "total_additions": 2,
+            "total_deletions": 2,
+            "accepted_lines": 2,
+            "overriden_lines": 0
+          },
+          "core/utils/CertificatePinner.cpp": {
+            "total_additions": 63,
+            "total_deletions": 9,
+            "accepted_lines": 61,
+            "overriden_lines": 0
+          },
+          "docs/KUBERNETES_DEPLOYMENT.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "docs/WEBSOCKET_TESTING.md": {
+            "total_additions": 4,
+            "total_deletions": 2,
+            "accepted_lines": 4,
+            "overriden_lines": 0
+          },
+          "docs/security/CERTIFICATE_PINNING.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "docs/security/credentials.md": {
+            "total_additions": 2,
+            "total_deletions": 2,
+            "accepted_lines": 2,
+            "overriden_lines": 0
+          },
+          "exchange/connector/SecureConfig.cpp": {
+            "total_additions": 9,
+            "total_deletions": 7,
+            "accepted_lines": 9,
+            "overriden_lines": 0
+          },
+          "exchange/connector/WebSocketMarketDataFeed.cpp": {
+            "total_additions": 9,
+            "total_deletions": 3,
+            "accepted_lines": 9,
+            "overriden_lines": 0
+          },
+          "exchange/connector/WebSocketMarketDataFeed.h": {
+            "total_additions": 3,
+            "total_deletions": 0,
+            "accepted_lines": 3,
+            "overriden_lines": 0
+          },
+          "tests/unit/CertificatePinnerTest.cpp": {
+            "total_additions": 50,
+            "total_deletions": 1,
+            "accepted_lines": 49,
+            "overriden_lines": 0
+          },
+          "tests/unit/SecurityTests.cpp": {
+            "total_additions": 42,
+            "total_deletions": 5,
+            "accepted_lines": 40,
+            "overriden_lines": 0
+          },
+          "tests/unit/WebServerTests.cpp": {
+            "total_additions": 98,
+            "total_deletions": 45,
+            "accepted_lines": 92,
+            "overriden_lines": 0
+          },
+          "visualization/WebServer.cpp": {
+            "total_additions": 83,
+            "total_deletions": 12,
+            "accepted_lines": 83,
+            "overriden_lines": 0
+          },
+          "visualization/WebServer.h": {
+            "total_additions": 52,
+            "total_deletions": 9,
+            "accepted_lines": 51,
+            "overriden_lines": 0
+          },
+          "visualization/static/app.js": {
+            "total_additions": 5,
+            "total_deletions": 1,
+            "accepted_lines": 5,
+            "overriden_lines": 0
+          },
+          "visualization/static/index.html": {
+            "total_additions": 2,
+            "total_deletions": 2,
+            "accepted_lines": 2,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"e42b2573334aa380a4a3e06e774927ac6e60019f","tree":"f1580032cc5be94625d565198999cd16040d0603","files":{".github/workflows/ci.yml":"aae56e1f5c413615a58a1467fca4d749f96f2e1a",".github/workflows/pre-commit.yml":"68cba5aa2c9aaaeb50f209539a440459702f7a53","CMakeLists.txt":"4597712a50efb3321034ee5ceca2cbda6a051f81","Dockerfile":"b432a640460e1b3162cd8c0756d77711f39021c5","README.md":"0de4daa5860cd1d22d7d3e0174c4e9b25bf794eb","core/utils/CertificatePinner.cpp":"e15b71b076a2d56c317dbed65a3fe30235fa8fe6","docs/KUBERNETES_DEPLOYMENT.md":"d568af88b741d0501732a18f4405e280f4e2f54e","docs/WEBSOCKET_TESTING.md":"1c7a95cbbd1dcfd06e1281bc81ec25194a5cf109","docs/security/CERTIFICATE_PINNING.md":"8912d8f33c94191654aace03e3f6850d08a18d36","docs/security/credentials.md":"a5e892e6bafbe74f3ec7bd85f66dd496c9ecb93a","exchange/connector/SecureConfig.cpp":"1fb3216124038ca6e992af41eaaec14d24e5c2ce","exchange/connector/WebSocketMarketDataFeed.cpp":"f94109aaa79236641d445c5a89d68964271e80e8","exchange/connector/WebSocketMarketDataFeed.h":"12c1bcf176d619b1af60872ce1fd5eab5c6d6d62","tests/unit/CertificatePinnerTest.cpp":"a6a83e46a88dfd16f83883213e78e184a61e856a","tests/unit/SecurityTests.cpp":"2d2cb334da58664295def635e914156b73b5654a","tests/unit/WebServerTests.cpp":"659e72b0d2c03b513a731dbb2f265314ade265b7","visualization/WebServer.cpp":"9286d78f53977c443d5458cee1be4111b5ef0871","visualization/WebServer.h":"87db953a5025156ad4c311398045e90e82150313","visualization/static/app.js":"d437f41340de409ecdf2d0090d21a1b07f720aea","visualization/static/index.html":"3d2d4ab9b2ac3adb93cc9094376eaf469e7852a9"},"digest":"4f354bddb4bc0fbd3e63260806d8c10b828fb763dab94036b267f6cb34ffd844"}
+}
