@@ -712,6 +712,60 @@ TEST_F(RestSecurity, LocksOutClientAfterRepeatedBadTokens) {
   utils::RateLimiter::getInstance().reset("auth_login", client);
 }
 
+TEST_F(RestSecurity, CrossSiteRequestsCannotTriggerLockout) {
+  AccessPolicy policy;
+  policy.authToken = "s3cret-token";
+  server.setAccessPolicy(policy);
+  const std::string client = "198.51.100.91-cross-site-test";
+  utils::RateLimiter::getInstance().reset("auth_login", client);
+
+  auto send = [&](const std::string& target, const std::string& origin,
+                  const std::string& fetchSite) {
+    http::request<http::string_body> req{http::verb::get, target, 11};
+    req.set(http::field::host, "localhost:8081");
+    if (!origin.empty()) {
+      req.set(http::field::origin, origin);
+    }
+    if (!fetchSite.empty()) {
+      req.set("Sec-Fetch-Site", fetchSite);
+    }
+    return server.handleRequest(std::move(req), client).result();
+  };
+
+  // A page on another site hammering the API with bad tokens through the
+  // user's browser: refused outright, never counted as token attempts
+  for (int i = 0; i < 20; ++i) {
+    EXPECT_EQ(send("/api/v1/strategies?token=bad", "", "cross-site"),
+              http::status::forbidden);
+    EXPECT_EQ(
+        send("/api/v1/strategies?token=bad", "https://attacker.example", ""),
+        http::status::forbidden);
+    // Another local port is a different origin too
+    EXPECT_EQ(send("/api/v1/strategies?token=bad", "", "same-site"),
+              http::status::forbidden);
+  }
+
+  // The user is not locked out: dashboard, direct navigation and scripts
+  // with the right token still work
+  EXPECT_EQ(send("/api/v1/strategies?token=s3cret-token",
+                 "http://localhost:8081", "same-origin"),
+            http::status::ok);
+  EXPECT_EQ(send("/api/v1/strategies?token=s3cret-token", "", "none"),
+            http::status::ok);
+  EXPECT_EQ(send("/api/v1/strategies?token=s3cret-token", "", ""),
+            http::status::ok);
+
+  // Even a correct token is not honoured cross-site
+  EXPECT_EQ(send("/api/v1/strategies?token=s3cret-token", "", "cross-site"),
+            http::status::forbidden);
+
+  // Probes and the static shell are unaffected (links to the dashboard work)
+  EXPECT_EQ(send("/api/health", "", "cross-site"), http::status::ok);
+  EXPECT_EQ(send("/", "", "cross-site"), http::status::ok);
+
+  utils::RateLimiter::getInstance().reset("auth_login", client);
+}
+
 TEST(AccessPolicyTest, UrlDecoding) {
   std::string out;
   EXPECT_TRUE(urlDecodePath("/a%20b/%2e%2E", out));

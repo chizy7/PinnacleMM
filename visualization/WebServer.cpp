@@ -62,10 +62,17 @@ bool isLoopbackName(const std::string& host) {
   return parseIpLiteral(host, address) && address.is_loopback();
 }
 
+// Remote address, or empty when it cannot be determined. Callers must not
+// fold such clients into one shared lockout key.
 std::string clientAddress(const beast::tcp_stream& stream) {
   boost::system::error_code ec;
   auto endpoint = stream.socket().remote_endpoint(ec);
-  return ec ? std::string("unknown") : endpoint.address().to_string();
+  return ec ? std::string() : endpoint.address().to_string();
+}
+
+// Key for the general (non-auth) rate limiters
+std::string rateLimitKey(const std::string& client) {
+  return client.empty() ? std::string("unknown") : client;
 }
 
 void applySecurityHeaders(http::response<http::string_body>& res) {
@@ -560,7 +567,8 @@ void WebSocketSession::start() {
 void WebSocketSession::rejectUpgrade(http::status status,
                                      const std::string& reason) {
   spdlog::warn("Rejected WebSocket connection from {}: {}",
-               clientAddress(beast::get_lowest_layer(m_ws)), reason);
+               rateLimitKey(clientAddress(beast::get_lowest_layer(m_ws))),
+               reason);
 
   http::response<http::string_body> res{status, m_upgradeReq.version()};
   res.set(http::field::server, "PinnacleMM-Visualization/1.0");
@@ -607,7 +615,7 @@ void WebSocketSession::onUpgradeRequest(beast::error_code ec) {
   // bad token) is counted
   const std::string client = clientAddress(beast::get_lowest_layer(m_ws));
   auto limit = utils::RateLimiter::getInstance().checkAndRecord(
-      "websocket_connections", client);
+      "websocket_connections", rateLimitKey(client));
   if (!limit.allowed) {
     rejectUpgrade(http::status::too_many_requests, "Too many connections");
     return;
@@ -1255,7 +1263,7 @@ void HttpSession::onRead(beast::error_code ec, std::size_t bytes_transferred) {
 
   // Per-client rate limit, before any work is done for the request
   auto limit = utils::RateLimiter::getInstance().checkAndRecord(
-      "api_general", clientAddress(m_stream));
+      "api_general", rateLimitKey(clientAddress(m_stream)));
   if (!limit.allowed) {
     http::response<http::string_body> res{http::status::too_many_requests,
                                           m_req.version()};
@@ -1425,15 +1433,39 @@ RestAPIServer::handleRequest(http::request<http::string_body>&& req,
     // returns trading data needs the token when one is configured
     const bool isProbe = path == "/api/health" || path == "/api/ready";
     const bool isApi = path.starts_with("/api/");
-    TokenCheck tokenCheck = TokenCheck::OK;
+    // Requests a browser makes on behalf of another site (a page embedding
+    // or fetching our URLs) are refused before the token is looked at.
+    // Otherwise any website could burn the failed-token budget of the
+    // user's own address and lock them out of their dashboard. Browsers
+    // label such requests with Origin and/or Sec-Fetch-Site; non-browser
+    // clients send neither.
+    bool crossSite = false;
     if (isApi && !isProbe) {
+      const std::string origin(req[http::field::origin]);
+      const std::string fetchSite =
+          toLowerCopy(std::string(req["Sec-Fetch-Site"]));
+      if (!origin.empty()) {
+        crossSite = !isOriginAllowed(
+            origin, std::string(req[http::field::host]), m_policy);
+      } else if (!fetchSite.empty()) {
+        crossSite = fetchSite != "same-origin" && fetchSite != "none";
+      }
+    }
+
+    TokenCheck tokenCheck = TokenCheck::OK;
+    if (crossSite) {
+      res = errorResponse(http::status::forbidden,
+                          "Cross-site request not allowed");
+    } else if (isApi && !isProbe) {
       tokenCheck = checkAccessToken(
           extractAccessToken(std::string(req[http::field::authorization]),
                              target),
           m_policy, clientId);
     }
 
-    if (tokenCheck == TokenCheck::LOCKED_OUT) {
+    if (crossSite) {
+      // already answered
+    } else if (tokenCheck == TokenCheck::LOCKED_OUT) {
       res = errorResponse(http::status::too_many_requests,
                           "Too many failed token attempts");
     } else if (tokenCheck == TokenCheck::INVALID) {
