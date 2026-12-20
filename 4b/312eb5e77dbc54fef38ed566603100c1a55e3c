@@ -1,0 +1,58 @@
+.github/workflows/ci.yml
+  s_f6849f7d1a3a4a::t_83c5e03881ecfa 45-49
+CMakeLists.txt
+  s_f6849f7d1a3a4a::t_83c5e03881ecfa 279-285
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "4b312eb5e77dbc54fef38ed566603100c1a55e3c",
+  "branch": "fix/security-hardening",
+  "prompts": {
+    "s_f6849f7d1a3a4a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cca83f1f-9be6-4fbd-a849-932ab9b0dc9a",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:b2b2d14fdc88ad2505bffe447a6257de9c4c9de6639b815d95dafabd1a722e02",
+      "total_additions": 12,
+      "total_deletions": 1,
+      "accepted_lines": 12,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_f6849f7d1a3a4a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cca83f1f-9be6-4fbd-a849-932ab9b0dc9a",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:b2b2d14fdc88ad2505bffe447a6257de9c4c9de6639b815d95dafabd1a722e02",
+      "stats": {
+        "total_additions": 12,
+        "total_deletions": 1,
+        "accepted_lines": 12,
+        "overriden_lines": 0,
+        "files": {
+          ".github/workflows/ci.yml": {
+            "total_additions": 5,
+            "total_deletions": 0,
+            "accepted_lines": 5,
+            "overriden_lines": 0
+          },
+          "CMakeLists.txt": {
+            "total_additions": 7,
+            "total_deletions": 1,
+            "accepted_lines": 7,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"4b312eb5e77dbc54fef38ed566603100c1a55e3c","tree":"4754006c26c6fc67c4a9701ecfb664f1310a8d7e","files":{".github/workflows/ci.yml":"78e7e4911866e4ffc01583e4eea433d7f3fdea30","CMakeLists.txt":"c168ff98563bcedc716aaff25f3923e4dcba05c3"},"digest":"b59b2ce6b3295461daa1f857b67b786200567c9d028c613e16d3aba3ee8eefb7"}
+}
