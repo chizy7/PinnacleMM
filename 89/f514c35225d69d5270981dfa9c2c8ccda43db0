@@ -1,0 +1,74 @@
+docs/security/credentials.md
+  s_f6849f7d1a3a4a::t_e63ee6b66f3a66 226-227
+tests/unit/WebServerTests.cpp
+  s_f6849f7d1a3a4a::t_e63ee6b66f3a66 1,595-615,659-712
+visualization/WebServer.cpp
+  s_f6849f7d1a3a4a::t_e63ee6b66f3a66 144-153,159-186,204-229,606-608,610,616-630,1276-1277,1406-1407,1428-1439,1950
+visualization/WebServer.h
+  s_f6849f7d1a3a4a::t_e63ee6b66f3a66 151-156,186-196,312-313,315-316
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "89f514c35225d69d5270981dfa9c2c8ccda43db0",
+  "branch": "fix/security-hardening",
+  "prompts": {
+    "s_f6849f7d1a3a4a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cca83f1f-9be6-4fbd-a849-932ab9b0dc9a",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:e3e9a5fe9c5f659c529df848ec1221bd7143d80546c612e1850418269ae61f06",
+      "total_additions": 204,
+      "total_deletions": 23,
+      "accepted_lines": 199,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_f6849f7d1a3a4a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cca83f1f-9be6-4fbd-a849-932ab9b0dc9a",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:e3e9a5fe9c5f659c529df848ec1221bd7143d80546c612e1850418269ae61f06",
+      "stats": {
+        "total_additions": 204,
+        "total_deletions": 23,
+        "accepted_lines": 199,
+        "overriden_lines": 0,
+        "files": {
+          "docs/security/credentials.md": {
+            "total_additions": 2,
+            "total_deletions": 1,
+            "accepted_lines": 2,
+            "overriden_lines": 0
+          },
+          "tests/unit/WebServerTests.cpp": {
+            "total_additions": 79,
+            "total_deletions": 0,
+            "accepted_lines": 76,
+            "overriden_lines": 0
+          },
+          "visualization/WebServer.cpp": {
+            "total_additions": 102,
+            "total_deletions": 20,
+            "accepted_lines": 100,
+            "overriden_lines": 0
+          },
+          "visualization/WebServer.h": {
+            "total_additions": 21,
+            "total_deletions": 2,
+            "accepted_lines": 21,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"89f514c35225d69d5270981dfa9c2c8ccda43db0","tree":"48d003c492d24bc197efb2903c9e43f7de81ea35","files":{"docs/security/credentials.md":"b5baeba87f356d23136c24fd417378140b686608","tests/unit/WebServerTests.cpp":"3cea95901ca1691a2c32651626202820f7f34258","visualization/WebServer.cpp":"3d2bbc90b95f1cffedf20799a283edd0930017c1","visualization/WebServer.h":"c12dee707128eccf169b81b0d95f86a422acd163"},"digest":"6b192f6600d760ea2cb318127d9049305dac8ab4ec3284b0b2a3b9f2d4b47598"}
+}
