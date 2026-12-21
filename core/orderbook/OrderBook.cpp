@@ -498,7 +498,7 @@ std::vector<PriceLevel> OrderBook::getBidLevels(size_t depth) const {
 }
 
 std::vector<PriceLevel> OrderBook::getAskLevels(size_t depth) const {
-  if (depth == 0) { 
+  if (depth == 0) {
     return {};
   }
   // Acquire read lock

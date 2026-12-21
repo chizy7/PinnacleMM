@@ -171,7 +171,7 @@ TEST_F(OrderBookTest, GetBidLevelsZeroDepth) {
 
 TEST_F(OrderBookTest, GetAskLevelsZeroDepth) {
   auto sellOrder1 = createSellOrder(100.0, 1.0);
-  
+
   ASSERT_TRUE(orderBook->addOrder(sellOrder1));
   EXPECT_EQ(orderBook->getAskLevels(0).size(), 0);
 }
