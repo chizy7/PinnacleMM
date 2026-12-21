@@ -1,3 +1,11 @@
+## [1.9.2](https://github.com/chizy7/PinnacleMM/compare/v1.9.1...v1.9.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* **build:** stop tuning the Docker image to the build machine's CPU ([#138](https://github.com/chizy7/PinnacleMM/issues/138)) ([b1e91ec](https://github.com/chizy7/PinnacleMM/commit/b1e91ec58b8a2460315b1f41147345fe688c7b30))
+* **security:** harden TLS, credential storage, dashboard access and automation ([#137](https://github.com/chizy7/PinnacleMM/issues/137)) ([5d71d0c](https://github.com/chizy7/PinnacleMM/commit/5d71d0caaf83efc31e96d09bb6a1621aaa007a2c)), closes [#76](https://github.com/chizy7/PinnacleMM/issues/76) [#127](https://github.com/chizy7/PinnacleMM/issues/127) [#76](https://github.com/chizy7/PinnacleMM/issues/76) [#127](https://github.com/chizy7/PinnacleMM/issues/127)
+
 ## [1.9.1](https://github.com/chizy7/PinnacleMM/compare/v1.9.0...v1.9.1) (2026-10-23)
 
 
