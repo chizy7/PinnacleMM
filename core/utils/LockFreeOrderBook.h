@@ -301,6 +301,9 @@ LockFreePriceMap<Comparator>::getBestLevel() const {
 template <typename Comparator>
 std::vector<std::shared_ptr<LockFreePriceLevel>>
 LockFreePriceMap<Comparator>::getLevels(size_t depth) const {
+  if (depth == 0) {
+    return {};
+  }
   std::shared_lock<std::shared_mutex> lock(m_mutex);
 
   std::vector<std::shared_ptr<LockFreePriceLevel>> result;

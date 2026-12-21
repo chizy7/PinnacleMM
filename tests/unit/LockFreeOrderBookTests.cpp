@@ -78,6 +78,27 @@ TEST_F(LockFreeOrderBookTest, AddOrder) {
   EXPECT_EQ(orderBook->getMidPrice(), 10050.0);
 }
 
+TEST_F(LockFreeOrderBookTest, GetBidLevelsZeroDepth) {
+  auto buyOrder1 = createBuyOrder(100.0, 1.0);
+
+  EXPECT_TRUE(orderBook->addOrder(buyOrder1));
+  EXPECT_EQ(orderBook->getBidLevels(0).size(), 0);
+}
+
+TEST_F(LockFreeOrderBookTest, GetAskLevelsZeroDepth) {
+  auto sellOrder1 = createSellOrder(100.0, 1.0);
+
+  EXPECT_TRUE(orderBook->addOrder(sellOrder1));
+  EXPECT_EQ(orderBook->getAskLevels(0).size(), 0);
+}
+
+TEST_F(LockFreeOrderBookTest, CalculateOrderBookImbalanceZeroDepth) {
+  auto buyOrder1 = createBuyOrder(100.0, 1.0);
+
+  EXPECT_TRUE(orderBook->addOrder(buyOrder1));
+  EXPECT_EQ(orderBook->calculateOrderBookImbalance(0), 0.0);
+}
+
 // Test canceling orders
 TEST_F(LockFreeOrderBookTest, CancelOrder) {
   auto buyOrder = createBuyOrder(10000.0, 1.0);
