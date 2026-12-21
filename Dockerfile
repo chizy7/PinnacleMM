@@ -73,6 +73,9 @@ RUN rm -rf build && mkdir -p build
 WORKDIR /app/build
 
 # Clear any cached CMake files and detect architecture for OpenSSL paths
+# PINNACLE_NATIVE_ARCH=OFF: the image runs on other machines than the one that
+# builds it (and build layers are cached and reused across CI runners), so it
+# must not be tuned to the build machine's CPU.
 RUN rm -f CMakeCache.txt && \
     ARCH=$(uname -m) && \
     echo "Building for architecture: $ARCH" && \
@@ -85,6 +88,7 @@ RUN rm -f CMakeCache.txt && \
     fi && \
     echo "Using OpenSSL libraries: $CRYPTO_LIB, $SSL_LIB" && \
     cmake .. -DCMAKE_BUILD_TYPE=Release \
+        -DPINNACLE_NATIVE_ARCH=OFF \
         -DBUILD_TESTS=OFF \
         -DBUILD_BENCHMARKS=OFF \
         -DCMAKE_CXX_COMPILER=/usr/bin/g++-11 \
