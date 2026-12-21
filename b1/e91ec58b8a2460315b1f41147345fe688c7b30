@@ -1,0 +1,48 @@
+CMakeLists.txt
+  s_f6849f7d1a3a4a::t_019a6568cc7cf8 21-22,25-27,30-33
+  s_f6849f7d1a3a4a::t_0812b4538a8afe 23-24
+  s_f6849f7d1a3a4a::t_d778cac8b82c6e 57,61,66,70
+  s_f6849f7d1a3a4a::t_83c5e03881ecfa 288-294,297-303
+Dockerfile
+  s_f6849f7d1a3a4a::t_0812b4538a8afe 76-78
+  s_f6849f7d1a3a4a::t_019a6568cc7cf8 91
+  s_f6849f7d1a3a4a::t_d778cac8b82c6e 125-126,129-130
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "b1e91ec58b8a2460315b1f41147345fe688c7b30",
+  "prompts": {},
+  "sessions": {
+    "s_f6849f7d1a3a4a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cca83f1f-9be6-4fbd-a849-932ab9b0dc9a",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:fdb7c0991998421a20ea941dbf6e13b3af04dca1cdfd6cc6ffba50d8e89ecea3",
+      "stats": {
+        "total_additions": 17,
+        "total_deletions": 4,
+        "accepted_lines": 15,
+        "overriden_lines": 0,
+        "files": {
+          "CMakeLists.txt": {
+            "total_additions": 13,
+            "total_deletions": 4,
+            "accepted_lines": 11,
+            "overriden_lines": 0
+          },
+          "Dockerfile": {
+            "total_additions": 4,
+            "total_deletions": 0,
+            "accepted_lines": 4,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"b1e91ec58b8a2460315b1f41147345fe688c7b30","tree":"6da3180346e5cc437b0254ab5b692f61c5b1c765","files":{"CMakeLists.txt":"243a203e8a63aba67ef5c8add78ee88976d57204","Dockerfile":"06eb273e954fee5e121a99cb01371df4b4d2961f"},"digest":"cfab88eca8f2f56fd5d083a7068dbe6d9303da2f3be572eed6465077e09454a1"}
+}
