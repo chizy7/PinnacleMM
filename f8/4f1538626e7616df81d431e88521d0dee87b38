@@ -1,0 +1,66 @@
+.images/pinnaclemm-logo-dark.svg
+  s_f6849f7d1a3a4a::t_d3229531f4d68f 1-40
+.images/pinnaclemm-logo-light.svg
+  s_f6849f7d1a3a4a::t_d3229531f4d68f 1-40
+README.md
+  s_f6849f7d1a3a4a::t_d3229531f4d68f 3-5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "f84f1538626e7616df81d431e88521d0dee87b38",
+  "branch": "docs/new-logo",
+  "prompts": {
+    "s_f6849f7d1a3a4a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cca83f1f-9be6-4fbd-a849-932ab9b0dc9a",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:0ca6c69413fca802ee6840ebb016ac85fd11f528807b6d7546c0e74a64732e93",
+      "total_additions": 85,
+      "total_deletions": 5,
+      "accepted_lines": 83,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_f6849f7d1a3a4a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cca83f1f-9be6-4fbd-a849-932ab9b0dc9a",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:0ca6c69413fca802ee6840ebb016ac85fd11f528807b6d7546c0e74a64732e93",
+      "stats": {
+        "total_additions": 85,
+        "total_deletions": 5,
+        "accepted_lines": 83,
+        "overriden_lines": 0,
+        "files": {
+          ".images/pinnaclemm-logo-dark.svg": {
+            "total_additions": 41,
+            "total_deletions": 1,
+            "accepted_lines": 40,
+            "overriden_lines": 0
+          },
+          ".images/pinnaclemm-logo-light.svg": {
+            "total_additions": 41,
+            "total_deletions": 1,
+            "accepted_lines": 40,
+            "overriden_lines": 0
+          },
+          "README.md": {
+            "total_additions": 3,
+            "total_deletions": 3,
+            "accepted_lines": 3,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"f84f1538626e7616df81d431e88521d0dee87b38","tree":"51f29432ebc58910ba3da5a2579cd60636cc179a","files":{".images/pinnaclemm-logo-dark.svg":"02a282009a34725efb9a5007ea168fe42502c37b",".images/pinnaclemm-logo-light.svg":"3493cc3ac994ae8c649f3c0f70541681662fadfa","README.md":"f61acc3771cf38f426c25a60cd55f150556f6865"},"digest":"3d4d39131d78eb9d2de90ebb2eec133f4ffbd0ed936efac3e85a7c68a3840ae8"}
+}
