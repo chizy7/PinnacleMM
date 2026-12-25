@@ -162,6 +162,27 @@ TEST_F(OrderBookTest, MarketOrder) {
   EXPECT_EQ(orderBook->getBestBidPrice(), 9800.0);
 }
 
+TEST_F(OrderBookTest, GetBidLevelsZeroDepth) {
+  auto buyOrder1 = createBuyOrder(1000.0, 1.0);
+
+  ASSERT_TRUE(orderBook->addOrder(buyOrder1));
+  EXPECT_EQ(orderBook->getBidLevels(0).size(), 0);
+}
+
+TEST_F(OrderBookTest, GetAskLevelsZeroDepth) {
+  auto sellOrder1 = createSellOrder(100.0, 1.0);
+
+  ASSERT_TRUE(orderBook->addOrder(sellOrder1));
+  EXPECT_EQ(orderBook->getAskLevels(0).size(), 0);
+}
+
+TEST_F(OrderBookTest, CalculateOrderBookImbalanceZeroDepth) {
+  auto buyOrder1 = createBuyOrder(1000.0, 1.0);
+
+  ASSERT_TRUE(orderBook->addOrder(buyOrder1));
+  EXPECT_EQ(orderBook->calculateOrderBookImbalance(0), 0.0);
+}
+
 // Test price level management
 TEST_F(OrderBookTest, PriceLevels) {
   // Add multiple orders at the same price level

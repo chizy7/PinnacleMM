@@ -476,6 +476,9 @@ double OrderBook::getVolumeAtPrice(double price) const {
 }
 
 std::vector<PriceLevel> OrderBook::getBidLevels(size_t depth) const {
+  if (depth == 0) {
+    return {};
+  }
   // Acquire read lock
   std::shared_lock<std::shared_mutex> lock(m_mutex);
 
@@ -495,6 +498,9 @@ std::vector<PriceLevel> OrderBook::getBidLevels(size_t depth) const {
 }
 
 std::vector<PriceLevel> OrderBook::getAskLevels(size_t depth) const {
+  if (depth == 0) {
+    return {};
+  }
   // Acquire read lock
   std::shared_lock<std::shared_mutex> lock(m_mutex);
 
@@ -574,6 +580,9 @@ double OrderBook::calculateVolumeWeightedAveragePrice(OrderSide side,
 }
 
 double OrderBook::calculateOrderBookImbalance(size_t depth) const {
+  if (depth == 0) {
+    return 0.0;
+  }
   // Acquire read lock
   std::shared_lock<std::shared_mutex> lock(m_mutex);
 
