@@ -3,6 +3,7 @@
 #include "../../strategies/basic/MLEnhancedMarketMaker.h"
 
 #include <chrono>
+#include <cmath>
 #include <gtest/gtest.h>
 #include <memory>
 #include <thread>
@@ -223,9 +224,14 @@ TEST_F(MLEnhancedMarketMakerTest, PerformanceTrackingTest) {
 TEST_F(MLEnhancedMarketMakerTest, FeatureImportanceTest) {
   EXPECT_TRUE(marketMaker_->initialize(orderBook_));
 
-  // Initially should have no feature importance (no trained model)
+  // The importance is read from the weights of the network, so there is one
+  // value per feature even before the first training
   auto importance = marketMaker_->getFeatureImportance();
-  EXPECT_TRUE(importance.empty());
+  EXPECT_FALSE(importance.empty());
+  for (const auto& [name, value] : importance) {
+    EXPECT_FALSE(name.empty());
+    EXPECT_TRUE(std::isfinite(value)) << name;
+  }
 
   // Add some training data and train
   populateOrderBook();
