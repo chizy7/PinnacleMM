@@ -140,6 +140,13 @@ public:
   std::string getStatistics() const;
 
   /**
+   * @brief Get the number of orders the strategy currently tracks
+   *
+   * @return Number of orders placed and not yet canceled or completed
+   */
+  size_t getActiveOrderCount() const;
+
+  /**
    * @brief Get the current position
    *
    * @return Current position (positive for long, negative for short)
