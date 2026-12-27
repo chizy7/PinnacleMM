@@ -96,8 +96,8 @@ void Order::updateStatus(OrderStatus newStatus) {
   updateLastUpdateTime(utils::TimeUtils::getCurrentNanos());
 }
 
-bool Order::fill(double fillQuantity, uint64_t timestamp) {
-  if (fillQuantity <= 0) {
+bool Order::fill(double fillQuantity, uint64_t timestamp, double* applied) {
+  if (!(fillQuantity > 0)) { // also rejects NaN
     return false;
   }
 
@@ -130,6 +130,9 @@ bool Order::fill(double fillQuantity, uint64_t timestamp) {
 
   // Update filled quantity
   m_filledQuantity.store(newFilled, std::memory_order_release);
+  if (applied) {
+    *applied = newFilled - currentFilled;
+  }
 
   // Update the status based on fill amount
   if (completed) {

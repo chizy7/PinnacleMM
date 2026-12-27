@@ -7,6 +7,7 @@
 #include <chrono>
 #include <filesystem>
 #include <gtest/gtest.h>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -232,15 +233,38 @@ TEST_F(OrderBookTest, RepeatedDecimalFillsCompleteAnOrder) {
 }
 
 TEST_F(OrderBookTest, SmallestLotIsNotRounding) {
+  for (double quantity : {1000.0, 20000.0, 1000000.0}) {
+    orderBook->clear();
+    auto order = createSellOrder(10100.0, quantity);
+    ASSERT_TRUE(orderBook->addOrder(order));
+
+    EXPECT_FALSE(
+        orderBook->executeOrder(order->getOrderId(), quantity + 0.00000001));
+    EXPECT_TRUE(
+        orderBook->executeOrder(order->getOrderId(), quantity - 0.00000001));
+    EXPECT_EQ(order->getStatus(), OrderStatus::PARTIALLY_FILLED) << quantity;
+    EXPECT_EQ(orderBook->getOrderCount(), 1) << quantity;
+  }
+}
+
+TEST_F(OrderBookTest, RoundedFillKeepsTheLevelVolumeExact) {
   auto order = createSellOrder(10100.0, 1000.0);
   ASSERT_TRUE(orderBook->addOrder(order));
+  ASSERT_TRUE(orderBook->addOrder(createSellOrder(10100.0, 1.0)));
 
-  EXPECT_FALSE(
-      orderBook->executeOrder(order->getOrderId(), 1000.0 + 0.00000001));
-  EXPECT_TRUE(
-      orderBook->executeOrder(order->getOrderId(), 1000.0 - 0.00000001));
-  EXPECT_EQ(order->getStatus(), OrderStatus::PARTIALLY_FILLED);
-  EXPECT_EQ(orderBook->getOrderCount(), 1);
+  // Within the tolerance, so the order is filled with exactly 1000
+  ASSERT_TRUE(orderBook->executeOrder(order->getOrderId(), 1000.0 + 5e-10));
+  EXPECT_EQ(order->getStatus(), OrderStatus::FILLED);
+  EXPECT_EQ(orderBook->getVolumeAtPrice(10100.0), 1.0);
+}
+
+TEST_F(OrderBookTest, FillRejectsNaN) {
+  auto order = createSellOrder(10100.0, 1.0);
+  ASSERT_TRUE(orderBook->addOrder(order));
+
+  EXPECT_FALSE(orderBook->executeOrder(
+      order->getOrderId(), std::numeric_limits<double>::quiet_NaN()));
+  EXPECT_EQ(order->getFilledQuantity(), 0.0);
 }
 
 TEST_F(OrderBookTest, GetBidLevelsZeroDepth) {
