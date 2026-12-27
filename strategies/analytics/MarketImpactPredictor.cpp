@@ -103,43 +103,19 @@ ImpactPrediction MarketImpactPredictor::predictImpact(OrderSide side,
     return prediction;
   }
 
-  // Calculate different impact components
-  double linearImpact = calculateLinearImpact(side, orderSize);
-  double sqrtImpact = calculateSqrtImpact(side, orderSize);
-  double liquidityImpact = calculateLiquidityBasedImpact(side, orderSize);
-  double temporaryImpact = calculateTemporaryImpact(side, orderSize);
+  prediction.predictedImpact = calculateImpact(side, orderSize, urgency);
+  prediction.predictedRelativeImpact = prediction.predictedImpact / midPrice;
 
-  // Combine impact estimates based on market conditions
+  // Estimate confidence based on model quality and market conditions
   {
     std::lock_guard<std::mutex> lock(m_modelMutex);
-
-    // Base impact prediction using current model
-    prediction.predictedImpact = m_currentModel.alpha * sqrtImpact +
-                                 m_currentModel.beta * linearImpact +
-                                 liquidityImpact;
-
-    // Add temporary impact component
-    prediction.predictedImpact += temporaryImpact * m_currentModel.gamma;
-
-    // Apply market regime adjustments
-    prediction.predictedImpact *= m_currentModel.volatilityFactor;
-    prediction.predictedImpact *=
-        (2.0 - m_currentModel.liquidityFactor); // Less liquid = more impact
-
-    // Urgency adjustment (higher urgency = higher impact)
-    prediction.predictedImpact *= (1.0 + urgency * 0.5);
-
-    // Calculate relative impact
-    prediction.predictedRelativeImpact = prediction.predictedImpact / midPrice;
-
-    // Estimate confidence based on model quality and market conditions
     prediction.confidence = std::max(
         0.1, std::min(0.95, m_currentModel.rsquared * (1.0 - urgency * 0.3)));
   }
 
   // Calculate execution cost
   prediction.costOfExecution =
-      calculateExecutionCost(side, orderSize, midPrice);
+      calculateCostPerUnit(spread, prediction.predictedImpact);
 
   // Estimate optimal order size (size that minimizes total cost)
   prediction.optimimalOrderSize =
@@ -233,19 +209,45 @@ MarketImpactPredictor::calculateExecutionCost(OrderSide side, double quantity,
     return 0.0;
   }
 
-  // Calculate spread cost
-  double spread = m_orderBook->getSpread();
-  double spreadCost = spread * 0.5; // Half-spread cost
+  return calculateCostPerUnit(m_orderBook->getSpread(),
+                              calculateImpact(side, quantity, 0.5));
+}
 
-  // Calculate impact cost
-  auto prediction = predictImpact(side, quantity, 0.5);
-  double impactCost = prediction.predictedImpact;
+double MarketImpactPredictor::calculateImpact(OrderSide side, double orderSize,
+                                              double urgency) const {
+  if (m_orderBook->getMidPrice() <= 0) {
+    return 0.0;
+  }
 
-  // Calculate opportunity cost based on timing
-  double opportunityCost =
-      0.0; // Could be enhanced with volatility-based estimates
+  // Calculate different impact components
+  double linearImpact = calculateLinearImpact(side, orderSize);
+  double sqrtImpact = calculateSqrtImpact(side, orderSize);
+  double liquidityImpact = calculateLiquidityBasedImpact(side, orderSize);
+  double temporaryImpact = calculateTemporaryImpact(side, orderSize);
 
-  return spreadCost + impactCost + opportunityCost;
+  // Combine impact estimates based on market conditions
+  std::lock_guard<std::mutex> lock(m_modelMutex);
+
+  // Base impact prediction using current model
+  double impact = m_currentModel.alpha * sqrtImpact +
+                  m_currentModel.beta * linearImpact + liquidityImpact;
+
+  // Add temporary impact component
+  impact += temporaryImpact * m_currentModel.gamma;
+
+  // Apply market regime adjustments
+  impact *= m_currentModel.volatilityFactor;
+  impact *= (2.0 - m_currentModel.liquidityFactor); // Less liquid = more impact
+
+  // Urgency adjustment (higher urgency = higher impact)
+  return impact * (1.0 + urgency * 0.5);
+}
+
+double MarketImpactPredictor::calculateCostPerUnit(double spread,
+                                                   double impact) {
+  // Half-spread cost plus impact cost. Opportunity cost based on timing could
+  // be added with volatility-based estimates.
+  return spread * 0.5 + impact;
 }
 
 MarketImpactPredictor::ImpactAnalysis
