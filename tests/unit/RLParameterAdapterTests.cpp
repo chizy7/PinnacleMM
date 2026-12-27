@@ -250,6 +250,12 @@ TEST_F(RLParameterAdapterTest, ResetTest) {
   uint64_t timestamp = TimeUtils::getCurrentNanos();
   adapter_->recordPerformance(30.0, 0.5, 0.5, timestamp);
 
+  // Take some actions, or there is no action count to reset
+  std::this_thread::sleep_for(
+      std::chrono::milliseconds(config_.adaptationIntervalMs + 10));
+  pinnacle::strategy::StrategyConfig config;
+  adapter_->adaptParameters(config);
+
   adapter_->forceEpisodeEnd();
   uint32_t episodeBeforeReset = adapter_->getCurrentEpisode();
   uint64_t actionsBeforeReset = adapter_->getActionCount();

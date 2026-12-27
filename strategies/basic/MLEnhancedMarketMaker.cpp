@@ -202,14 +202,19 @@ void MLEnhancedMarketMaker::onOrderUpdate(const std::string& orderId,
         filledQuantity; // Simplified - would need total order quantity
 
     // Update ML with outcome if we have a recent prediction
+    bool hasRecentPrediction = false;
+    double predictedSpread = 0.0;
     {
       std::lock_guard<std::mutex> lock(m_predictionMutex);
-      if (m_currentPrediction.isValid &&
-          (timestamp - m_currentPrediction.timestamp) <
-              10000000000ULL) { // 10 seconds
-        updateMLWithOutcome(m_currentPrediction.prediction.optimalSpread,
-                            getPnL(), fillRate);
-      }
+      hasRecentPrediction = m_currentPrediction.isValid &&
+                            (timestamp - m_currentPrediction.timestamp) <
+                                10000000000ULL; // 10 seconds
+      predictedSpread = m_currentPrediction.prediction.optimalSpread;
+    }
+
+    // Outside of the lock, because this takes it too
+    if (hasRecentPrediction) {
+      updateMLWithOutcome(predictedSpread, getPnL(), fillRate);
     }
 
     // Record RL performance

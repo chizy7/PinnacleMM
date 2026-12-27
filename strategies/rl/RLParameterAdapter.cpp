@@ -118,7 +118,7 @@ void QLearningAgent::updateQValue(const MarketState& stateBefore,
   std::lock_guard<std::mutex> lock(m_qTableMutex);
 
   std::string key = getQKey(stateBefore, action, parameter);
-  double maxFutureQ = getMaxQValue(stateAfter, parameter);
+  double maxFutureQ = getMaxQValueLocked(stateAfter, parameter);
 
   if (m_config.enableDoubleQLearning) {
     // Double Q-Learning: Randomly choose which table to update
@@ -163,7 +163,12 @@ void QLearningAgent::updateQValue(const MarketState& stateBefore,
 double QLearningAgent::getQValue(const MarketState& state, ActionType action,
                                  ParameterType parameter) const {
   std::lock_guard<std::mutex> lock(m_qTableMutex);
+  return getQValueLocked(state, action, parameter);
+}
 
+double QLearningAgent::getQValueLocked(const MarketState& state,
+                                       ActionType action,
+                                       ParameterType parameter) const {
   std::string key = getQKey(state, action, parameter);
   auto it = m_qTable.find(key);
   if (it != m_qTable.end()) {
@@ -185,7 +190,10 @@ void QLearningAgent::setQValue(const MarketState& state, ActionType action,
 
 double QLearningAgent::getAverageQValue() const {
   std::lock_guard<std::mutex> lock(m_qTableMutex);
+  return getAverageQValueLocked();
+}
 
+double QLearningAgent::getAverageQValueLocked() const {
   if (m_qTable.empty())
     return 0.0;
 
@@ -202,7 +210,7 @@ std::string QLearningAgent::getStatistics() const {
   std::ostringstream oss;
   oss << "Q-Learning Agent Statistics:\n";
   oss << "  Q-Table Size: " << m_qTable.size() << "\n";
-  oss << "  Average Q-Value: " << getAverageQValue() << "\n";
+  oss << "  Average Q-Value: " << getAverageQValueLocked() << "\n";
   oss << "  Current Episode: " << m_currentEpisode << "\n";
   oss << "  Total Actions: " << m_totalActions << "\n";
   oss << "  Current Epsilon: "
@@ -344,8 +352,8 @@ ActionType QLearningAgent::selectBestAction(
   return bestAction;
 }
 
-double QLearningAgent::getMaxQValue(const MarketState& state,
-                                    ParameterType parameter) const {
+double QLearningAgent::getMaxQValueLocked(const MarketState& state,
+                                          ParameterType parameter) const {
   std::vector<ActionType> allActions = {
       ActionType::INCREASE_SPREAD,         ActionType::DECREASE_SPREAD,
       ActionType::INCREASE_ORDER_SIZE,     ActionType::DECREASE_ORDER_SIZE,
@@ -355,7 +363,7 @@ double QLearningAgent::getMaxQValue(const MarketState& state,
 
   double maxQ = std::numeric_limits<double>::lowest();
   for (const auto& action : allActions) {
-    double qValue = getQValue(state, action, parameter);
+    double qValue = getQValueLocked(state, action, parameter);
     maxQ = std::max(maxQ, qValue);
   }
 
@@ -700,7 +708,7 @@ void RLParameterAdapter::adaptParameters(strategy::StrategyConfig& config) {
   }
 
   // Apply safety constraints
-  applyParameterConstraints();
+  applyParameterConstraintsLocked();
 }
 
 std::string RLParameterAdapter::selectStrategy(
@@ -1131,9 +1139,7 @@ bool RLParameterAdapter::isEpisodeComplete() const {
          m_actionCount.load() >= m_config.minActionsPerEpisode;
 }
 
-void RLParameterAdapter::applyParameterConstraints() {
-  std::lock_guard<std::mutex> lock(m_parameterMutex);
-
+void RLParameterAdapter::applyParameterConstraintsLocked() {
   for (auto& [param, value] : m_currentParameters) {
     auto constraintIt = m_config.parameterConstraints.find(param);
     if (constraintIt != m_config.parameterConstraints.end()) {

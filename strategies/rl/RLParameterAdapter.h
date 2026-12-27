@@ -212,7 +212,13 @@ private:
   ActionType
   selectBestAction(const MarketState& state, ParameterType parameter,
                    const std::vector<ActionType>& validActions) const;
-  double getMaxQValue(const MarketState& state, ParameterType parameter) const;
+
+  // The caller must hold m_qTableMutex
+  double getQValueLocked(const MarketState& state, ActionType action,
+                         ParameterType parameter) const;
+  double getMaxQValueLocked(const MarketState& state,
+                            ParameterType parameter) const;
+  double getAverageQValueLocked() const;
 };
 
 /**
@@ -410,7 +416,7 @@ private:
   MarketState extractMarketState() const;
   void cleanupOldData();
   bool isEpisodeComplete() const;
-  void applyParameterConstraints();
+  void applyParameterConstraintsLocked(); // needs m_parameterMutex
 
   // Reward calculation helpers
   double calculatePnLReward(double pnl) const;
