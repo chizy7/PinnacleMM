@@ -116,15 +116,23 @@ bool Order::fill(double fillQuantity, uint64_t timestamp) {
   double newFilled = currentFilled + fillQuantity;
 
   // Check if the fill would exceed the order quantity
-  if (newFilled > m_quantity) {
+  const double tolerance = quantityTolerance(m_quantity);
+  if (newFilled > m_quantity + tolerance) {
     return false;
+  }
+
+  // Snap to the order quantity when only a rounding error is left, so that a
+  // completed order has exactly nothing remaining
+  const bool completed = newFilled >= m_quantity - tolerance;
+  if (completed) {
+    newFilled = m_quantity;
   }
 
   // Update filled quantity
   m_filledQuantity.store(newFilled, std::memory_order_release);
 
   // Update the status based on fill amount
-  if (newFilled == m_quantity) {
+  if (completed) {
     m_status.store(OrderStatus::FILLED, std::memory_order_release);
   } else {
     m_status.store(OrderStatus::PARTIALLY_FILLED, std::memory_order_release);

@@ -416,12 +416,8 @@ bool LockFreeOrderBook::executeOrder(const std::string& orderId,
     return false;
   }
 
-  // Check if quantity is valid
-  if (quantity <= 0 || quantity > order->getRemainingQuantity()) {
-    return false;
-  }
-
-  // Execute the order
+  // Execute the order. fill() rejects a quantity that is not positive or that
+  // exceeds what remains.
   uint64_t timestamp = utils::TimeUtils::getCurrentNanos();
   if (!order->fill(quantity, timestamp)) {
     return false;
@@ -590,6 +586,9 @@ double LockFreeOrderBook::executeMarketOrder(
             fills.emplace_back(order->getOrderId(), fillQty);
             remainingQty -= fillQty;
             executedQuantity += fillQty;
+            if (remainingQty <= Order::quantityTolerance(quantity)) {
+              remainingQty = 0.0; // only a rounding error is left
+            }
 
             // Subtract fill from level total before potential removal
             level->subtractQuantity(fillQty);
@@ -634,6 +633,9 @@ double LockFreeOrderBook::executeMarketOrder(
             fills.emplace_back(order->getOrderId(), fillQty);
             remainingQty -= fillQty;
             executedQuantity += fillQty;
+            if (remainingQty <= Order::quantityTolerance(quantity)) {
+              remainingQty = 0.0; // only a rounding error is left
+            }
 
             // Subtract fill from level total before potential removal
             level->subtractQuantity(fillQty);

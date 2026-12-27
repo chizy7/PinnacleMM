@@ -86,6 +86,12 @@ public:
     return m_filledQuantity.load(std::memory_order_relaxed);
   }
   double getRemainingQuantity() const;
+
+  // Quantities are decimals stored as doubles, so sums of fills are off by a
+  // few units in the last place. A difference up to this tolerance is rounding,
+  // not quantity: it is far below one lot, but covers thousands of fills.
+  static double quantityTolerance(double quantity) { return quantity * 1e-12; }
+
   uint64_t getTimestamp() const { return m_timestamp; }
   uint64_t getLastUpdateTime() const {
     return m_lastUpdateTime.load(std::memory_order_relaxed);
