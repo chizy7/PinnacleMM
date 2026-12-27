@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -140,6 +141,13 @@ public:
   std::string getStatistics() const;
 
   /**
+   * @brief Get the number of orders the strategy currently tracks
+   *
+   * @return Number of orders placed and not yet canceled or completed
+   */
+  size_t getActiveOrderCount() const;
+
+  /**
    * @brief Get the current position
    *
    * @return Current position (positive for long, negative for short)
@@ -205,6 +213,7 @@ private:
     double filledQuantity;
     OrderStatus status;
     uint64_t timestamp;
+    bool countedAsCanceled{false};
   };
 
   // Trade and order update structs
@@ -224,7 +233,15 @@ private:
   };
 
   std::unordered_map<std::string, OrderInfo> m_activeOrders;
-  mutable std::mutex m_ordersMutex;
+
+  // Orders that cancelAllOrders took out of m_activeOrders. A fill that
+  // happened before the cancel can arrive after it and still has to change the
+  // position, so they are kept for a while. The queue holds the time and the ID
+  // of each, oldest first.
+  static constexpr uint64_t CANCELED_ORDER_RETENTION_NS = 60000000000ULL;
+  std::unordered_map<std::string, OrderInfo> m_canceledOrders;
+  std::deque<std::pair<uint64_t, std::string>> m_canceledOrderQueue;
+  mutable std::mutex m_ordersMutex; // guards all three
 
   // Statistics
   struct Statistics {
