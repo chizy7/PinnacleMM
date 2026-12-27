@@ -1,16 +1,16 @@
 {
   "context": {
-    "date": "2026-12-26T00:30:19+00:00",
+    "date": "2026-12-27T20:51:29+00:00",
     "host_name": "runnervmee2he",
     "executable": "./latency_benchmark",
     "num_cpus": 4,
-    "mhz_per_cpu": 2974,
+    "mhz_per_cpu": 4287,
     "cpu_scaling_enabled": false,
     "caches": [
       {
         "type": "Data",
         "level": 1,
-        "size": 32768,
+        "size": 49152,
         "num_sharing": 2
       },
       {
@@ -32,7 +32,7 @@
         "num_sharing": 4
       }
     ],
-    "load_avg": [2.68359,1.68311,0.720215],
+    "load_avg": [3.59473,1.70605,0.654785],
     "library_version": "1.9.1",
     "library_build_type": "debug",
     "json_schema_version": 1
@@ -47,9 +47,9 @@
       "repetitions": 1,
       "repetition_index": 0,
       "threads": 1,
-      "iterations": 29264,
-      "real_time": 6.6015804572165536e+04,
-      "cpu_time": 6.6167259363040008e+04,
+      "iterations": 43082,
+      "real_time": 6.5961249175900623e+04,
+      "cpu_time": 6.6025153567615373e+04,
       "time_unit": "ns"
     },
     {
@@ -61,9 +61,9 @@
       "repetitions": 1,
       "repetition_index": 0,
       "threads": 1,
-      "iterations": 37248385,
-      "real_time": 1.8800100111723570e+01,
-      "cpu_time": 1.8793508980322230e+01,
+      "iterations": 29211847,
+      "real_time": 2.4696147046095117e+01,
+      "cpu_time": 2.4695095794524732e+01,
       "time_unit": "ns"
     }
   ]
