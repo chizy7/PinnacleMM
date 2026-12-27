@@ -365,8 +365,14 @@ void BasicMarketMaker::processEvents() {
       // Lock for thread safety
       std::lock_guard<std::mutex> lock(m_ordersMutex);
 
-      auto it = m_activeOrders.find(updateInfo->orderId);
-      if (it != m_activeOrders.end()) {
+      auto* orders = &m_activeOrders;
+      auto it = orders->find(updateInfo->orderId);
+      if (it == orders->end()) {
+        // The update may be about an order that has just been canceled
+        orders = &m_canceledOrders;
+        it = orders->find(updateInfo->orderId);
+      }
+      if (it != orders->end()) {
         OrderInfo& orderInfo = it->second;
 
         // Calculate fill delta
@@ -411,13 +417,14 @@ void BasicMarketMaker::processEvents() {
             orderInfo.status == OrderStatus::EXPIRED) {
 
           // Update statistics for cancellations
-          if (orderInfo.status == OrderStatus::CANCELED) {
+          if (orderInfo.status == OrderStatus::CANCELED &&
+              !orderInfo.countedAsCanceled) {
             std::lock_guard<std::mutex> statsLock(m_statsMutex);
             m_stats.orderCanceledCount++;
           }
 
           // Remove the order
-          m_activeOrders.erase(it);
+          orders->erase(it);
         }
       }
       break;
@@ -490,25 +497,50 @@ void BasicMarketMaker::updateQuotes() {
 }
 
 void BasicMarketMaker::cancelAllOrders() {
-  std::lock_guard<std::mutex> lock(m_ordersMutex);
+  std::vector<std::string> orderIds;
+  {
+    std::lock_guard<std::mutex> lock(m_ordersMutex);
 
-  uint64_t canceledCount = 0;
-  for (const auto& pair : m_activeOrders) {
-    const std::string& orderId = pair.first;
+    const uint64_t now = utils::TimeUtils::getCurrentNanos();
+    while (!m_canceledOrderQueue.empty() &&
+           now - m_canceledOrderQueue.front().first >
+               CANCELED_ORDER_RETENTION_NS) {
+      m_canceledOrders.erase(m_canceledOrderQueue.front().second);
+      m_canceledOrderQueue.pop_front();
+    }
+
+    // After this pass no order is active: one that cannot be canceled is no
+    // longer in the book
+    for (const auto& pair : m_activeOrders) {
+      orderIds.push_back(pair.first);
+      m_canceledOrderQueue.emplace_back(now, pair.first);
+    }
+    m_canceledOrders.merge(m_activeOrders);
+    m_activeOrders.clear();
+  }
+
+  // Cancel without the lock, because the book calls its update callbacks from
+  // here and they may read the strategy
+  std::vector<std::string> canceledIds;
+  for (const auto& orderId : orderIds) {
     // In a real system, we would call the exchange API here
     const bool canceled = m_orderBook->cancelOrder(orderId);
     AUDIT_ORDER_ACTIVITY("strategy", orderId, "cancel", m_symbol, canceled);
     if (canceled) {
-      ++canceledCount;
+      canceledIds.push_back(orderId);
     }
   }
 
-  // An order that could not be canceled is no longer in the book, so there is
-  // nothing left to track for it either
-  m_activeOrders.clear();
+  std::lock_guard<std::mutex> lock(m_ordersMutex);
+  for (const auto& orderId : canceledIds) {
+    auto it = m_canceledOrders.find(orderId);
+    if (it != m_canceledOrders.end()) {
+      it->second.countedAsCanceled = true;
+    }
+  }
 
   std::lock_guard<std::mutex> statsLock(m_statsMutex);
-  m_stats.orderCanceledCount += canceledCount;
+  m_stats.orderCanceledCount += canceledIds.size();
 }
 
 void BasicMarketMaker::placeOrder(OrderSide side, double price,
