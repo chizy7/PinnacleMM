@@ -312,6 +312,9 @@ private:
   double calculateSqrtImpact(OrderSide side, double orderSize) const;
   double calculateTemporaryImpact(OrderSide side, double orderSize) const;
   double calculateLiquidityBasedImpact(OrderSide side, double orderSize) const;
+  double calculateImpact(OrderSide side, double orderSize,
+                         double urgency) const;
+  static double calculateCostPerUnit(double spread, double impact);
 
   // Order sizing optimization
   std::vector<double> optimizeOrderSlicing(OrderSide side, double totalQuantity,

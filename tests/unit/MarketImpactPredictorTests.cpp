@@ -206,8 +206,32 @@ TEST_F(MarketImpactPredictorTest, ExecutionCostCalculation) {
   auto sellCost = predictor_->calculateExecutionCost(OrderSide::SELL, quantity,
                                                      currentMidPrice);
 
-  EXPECT_GE(buyCost, currentMidPrice);  // Buy cost should be >= mid price
-  EXPECT_LE(sellCost, currentMidPrice); // Sell cost should be <= mid price
+  // The cost is per unit and on top of the price: half the spread plus the
+  // impact, so more than half the spread and far less than the price
+  double halfSpread = orderBook_->getSpread() * 0.5;
+  EXPECT_GT(buyCost, halfSpread);
+  EXPECT_LT(buyCost, currentMidPrice * 0.01);
+  EXPECT_GT(sellCost, halfSpread);
+  EXPECT_LT(sellCost, currentMidPrice * 0.01);
+}
+
+// Both public functions must agree on the cost, and neither may call the other
+TEST_F(MarketImpactPredictorTest, PredictionIncludesExecutionCost) {
+  double midPrice = orderBook_->getMidPrice();
+  double halfSpread = orderBook_->getSpread() * 0.5;
+
+  for (OrderSide side : {OrderSide::BUY, OrderSide::SELL}) {
+    for (double urgency : {0.0, 0.5, 1.0}) {
+      auto prediction = predictor_->predictImpact(side, 1.0, urgency);
+      EXPECT_GT(prediction.predictedImpact, 0.0);
+      EXPECT_DOUBLE_EQ(prediction.costOfExecution,
+                       halfSpread + prediction.predictedImpact);
+    }
+
+    // calculateExecutionCost assumes a medium urgency
+    EXPECT_DOUBLE_EQ(predictor_->calculateExecutionCost(side, 1.0, midPrice),
+                     predictor_->predictImpact(side, 1.0, 0.5).costOfExecution);
+  }
 }
 
 TEST_F(MarketImpactPredictorTest, HistoricalImpactAnalysis) {
