@@ -1,6 +1,7 @@
 #include "RiskManager.h"
 #include "../utils/AuditLogger.h"
 
+#include <algorithm>
 #include <cmath>
 #include <shared_mutex>
 #include <spdlog/spdlog.h>
@@ -60,6 +61,7 @@ void RiskManager::initialize(const RiskLimits& limits) {
     std::unique_lock<std::shared_mutex> lock(m_symbolMutex);
     m_symbolStates.clear();
     m_symbolLimits.clear();
+    m_exposures.clear();
   }
 
   spdlog::info("RiskManager initialized - maxPos={} maxOrderSize={} "
@@ -83,7 +85,8 @@ void RiskManager::initialize(const RiskLimits& limits) {
 // ---------------------------------------------------------------------------
 RiskCheckResult RiskManager::checkOrder(OrderSide side, double price,
                                         double quantity,
-                                        const std::string& symbol) {
+                                        const std::string& symbol,
+                                        double restingQuantity) {
   // 1. Halted check
   if (m_halted.load(std::memory_order_acquire)) {
     AUDIT_ORDER_ACTIVITY("system", "", "rejected_halted", symbol, false);
@@ -123,21 +126,29 @@ RiskCheckResult RiskManager::checkOrder(OrderSide side, double price,
   }
 
   // 4. Position limit check (per-symbol if registered, else global)
+  // Open orders on the same side count as if they fill as well.
+  double signedQuantity = (side == OrderSide::BUY)
+                              ? (quantity + restingQuantity)
+                              : -(quantity + restingQuantity);
   double currentPos = m_position.load(std::memory_order_relaxed);
-  double projectedPos = (side == OrderSide::BUY) ? (currentPos + quantity)
-                                                 : (currentPos - quantity);
+  double projectedPos = currentPos + signedQuantity;
   double maxPos = m_limits.maxPositionSize;
 
-  // Check per-symbol position limit if available
+  // Check per-symbol position limit if available, and read the exposure of the
+  // symbol for the exposure check below
+  double symbolExposure = 0.0;
   {
     std::shared_lock<std::shared_mutex> lock(m_symbolMutex);
+    auto exposureIt = m_exposures.find(symbol);
+    if (exposureIt != m_exposures.end()) {
+      symbolExposure = exposureIt->second.value();
+    }
     auto limIt = m_symbolLimits.find(symbol);
     auto stateIt = m_symbolStates.find(symbol);
     if (limIt != m_symbolLimits.end() && limIt->second.maxPositionSize > 0.0 &&
         stateIt != m_symbolStates.end()) {
       double symPos = stateIt->second->position.load(std::memory_order_relaxed);
-      double symProjected =
-          (side == OrderSide::BUY) ? (symPos + quantity) : (symPos - quantity);
+      double symProjected = symPos + signedQuantity;
       if (std::abs(symProjected) > limIt->second.maxPositionSize) {
         AUDIT_ORDER_ACTIVITY("system", "", "rejected_position_limit", symbol,
                              false);
@@ -185,9 +196,12 @@ RiskCheckResult RiskManager::checkOrder(OrderSide side, double price,
   double notional = price * quantity;
   double gross = m_grossExposure.load(std::memory_order_relaxed);
   double net = m_netExposure.load(std::memory_order_relaxed);
-  double projectedGross = gross + notional;
-  double projectedNet =
-      (side == OrderSide::BUY) ? (net + notional) : (net - notional);
+  // Only the exposure of this symbol changes, and it shrinks when the order
+  // reduces the position
+  double exposureChange = signedQuantity * price;
+  double projectedGross = gross - std::abs(symbolExposure) +
+                          std::abs(symbolExposure + exposureChange);
+  double projectedNet = net + exposureChange;
 
   double maxGross = m_limits.maxGrossExposure;
   double maxNet = m_limits.maxNetExposure;
@@ -226,23 +240,19 @@ void RiskManager::onFill(OrderSide side, double price, double quantity,
   } while (!m_dailyVolume.compare_exchange_weak(
       prevVol, newVol, std::memory_order_release, std::memory_order_relaxed));
 
-  // Update exposure -- requires mutex for multi-field consistency
+  // Update the exposure, and the per-symbol state if registered
   {
-    std::lock_guard<std::mutex> lock(m_stateMutex);
+    std::unique_lock<std::shared_mutex> lock(m_symbolMutex);
+    auto& exposure = m_exposures[symbol];
+    double prevSymbolPos = exposure.position;
+    exposure.position += delta;
+    exposure.markPrice = price;
+    // A closed position is exactly flat, without a rounding error left over
+    if (std::abs(exposure.position) <=
+        1e-12 * std::max(std::abs(prevSymbolPos), quantity)) {
+      exposure.position = 0.0;
+    }
 
-    double gross = m_grossExposure.load(std::memory_order_relaxed);
-    double net = m_netExposure.load(std::memory_order_relaxed);
-
-    gross += notional;
-    net = (side == OrderSide::BUY) ? (net + notional) : (net - notional);
-
-    m_grossExposure.store(gross, std::memory_order_release);
-    m_netExposure.store(net, std::memory_order_release);
-  }
-
-  // Update per-symbol state if registered (grow-only map — pointer is stable)
-  {
-    std::shared_lock<std::shared_mutex> lock(m_symbolMutex);
     auto symIt = m_symbolStates.find(symbol);
     if (symIt != m_symbolStates.end()) {
       auto& ss = *symIt->second;
@@ -260,14 +270,8 @@ void RiskManager::onFill(OrderSide side, double price, double quantity,
         vNew = vPrev + quantity;
       } while (!ss.dailyVolume.compare_exchange_weak(
           vPrev, vNew, std::memory_order_release, std::memory_order_relaxed));
-
-      double ePrev = ss.exposure.load(std::memory_order_relaxed);
-      double eNew;
-      do {
-        eNew = ePrev + notional;
-      } while (!ss.exposure.compare_exchange_weak(
-          ePrev, eNew, std::memory_order_release, std::memory_order_relaxed));
     }
+    refreshExposure(symbol);
   }
 
   spdlog::debug("Fill: {} {} {} @ {} | pos={} vol={} notional={}",
@@ -276,6 +280,37 @@ void RiskManager::onFill(OrderSide side, double price, double quantity,
 
   // Check for daily reset while we are updating
   checkDailyReset();
+}
+
+void RiskManager::updateMarkPrice(const std::string& symbol, double price) {
+  if (!(price > 0.0)) {
+    return;
+  }
+  std::unique_lock<std::shared_mutex> lock(m_symbolMutex);
+  auto it = m_exposures.find(symbol);
+  if (it == m_exposures.end()) {
+    return;
+  }
+  it->second.markPrice = price;
+  refreshExposure(symbol);
+}
+
+void RiskManager::refreshExposure(const std::string& symbol) {
+  double net = 0.0;
+  double gross = 0.0;
+  for (const auto& entry : m_exposures) {
+    net += entry.second.value();
+    gross += std::abs(entry.second.value());
+  }
+  m_netExposure.store(net, std::memory_order_release);
+  m_grossExposure.store(gross, std::memory_order_release);
+
+  auto exposureIt = m_exposures.find(symbol);
+  auto stateIt = m_symbolStates.find(symbol);
+  if (exposureIt != m_exposures.end() && stateIt != m_symbolStates.end()) {
+    stateIt->second->exposure.store(std::abs(exposureIt->second.value()),
+                                    std::memory_order_release);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -542,6 +577,14 @@ void RiskManager::setHedgeCallback(HedgeCallback callback) {
 // ---------------------------------------------------------------------------
 nlohmann::json RiskManager::toJson() const {
   RiskState state = getState();
+  nlohmann::json symbolExposures = nlohmann::json::object();
+  {
+    std::shared_lock<std::shared_mutex> lock(m_symbolMutex);
+    for (const auto& [symbol, exposure] : m_exposures) {
+      symbolExposures[symbol] = {{"position", exposure.position},
+                                 {"mark_price", exposure.markPrice}};
+    }
+  }
   return {{"current_position", state.currentPosition},
           {"total_pnl", state.totalPnL},
           {"peak_pnl", state.peakPnL},
@@ -550,6 +593,7 @@ nlohmann::json RiskManager::toJson() const {
           {"current_drawdown", state.currentDrawdown},
           {"net_exposure", state.netExposure},
           {"gross_exposure", state.grossExposure},
+          {"symbol_exposures", symbolExposures},
           {"is_halted", state.isHalted},
           {"halt_reason", state.haltReason},
           {"last_update_time", state.lastUpdateTime},
@@ -577,6 +621,18 @@ void RiskManager::fromJson(const nlohmann::json& j) {
     std::lock_guard<std::mutex> lock(m_stateMutex);
     m_haltReason = j.value("halt_reason", std::string{});
     m_dailyResetTime = j.value("daily_reset_time", uint64_t{0});
+  }
+
+  {
+    std::unique_lock<std::shared_mutex> lock(m_symbolMutex);
+    m_exposures.clear();
+    // Bound to a variable: items() on a temporary would dangle
+    const nlohmann::json symbolExposures =
+        j.value("symbol_exposures", nlohmann::json::object());
+    for (const auto& [symbol, exposure] : symbolExposures.items()) {
+      m_exposures[symbol] = {exposure.value("position", 0.0),
+                             exposure.value("mark_price", 0.0)};
+    }
   }
 
   spdlog::info("RiskManager state restored from JSON");

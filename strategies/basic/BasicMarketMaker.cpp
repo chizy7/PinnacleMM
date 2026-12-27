@@ -545,9 +545,21 @@ void BasicMarketMaker::cancelAllOrders() {
 
 void BasicMarketMaker::placeOrder(OrderSide side, double price,
                                   double quantity) {
+  // Quantity that is already waiting in the book on this side
+  double restingQuantity = 0.0;
+  {
+    std::lock_guard<std::mutex> lock(m_ordersMutex);
+    for (const auto& pair : m_activeOrders) {
+      if (pair.second.side == side) {
+        restingQuantity += pair.second.quantity - pair.second.filledQuantity;
+      }
+    }
+  }
+
   // Pre-trade risk check
   auto& riskMgr = risk::RiskManager::getInstance();
-  auto riskResult = riskMgr.checkOrder(side, price, quantity, m_symbol);
+  auto riskResult =
+      riskMgr.checkOrder(side, price, quantity, m_symbol, restingQuantity);
   if (riskResult != risk::RiskCheckResult::APPROVED) {
     spdlog::warn("Order rejected by risk manager: {} (side={}, price={:.2f}, "
                  "qty={:.6f}, symbol={})",
@@ -602,6 +614,9 @@ void BasicMarketMaker::updateStatistics() {
   double currentPosition = m_position.load(std::memory_order_relaxed);
   double midPrice = m_orderBook->getMidPrice();
   double unrealizedPnL = currentPosition * midPrice;
+
+  // Value the risk exposure of this symbol at the same price
+  risk::RiskManager::getInstance().updateMarkPrice(m_symbol, midPrice);
 
   // In a real system, we would track realized P&L from fills
   double estimatedPnL = unrealizedPnL;
