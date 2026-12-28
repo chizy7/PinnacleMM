@@ -33,16 +33,16 @@ python3 -c "
 import socket
 import time
 
-print('Testing WebSocket connection to localhost:8089...')
+print('Testing WebSocket connection to localhost:8080...')
 try:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.settimeout(5)
-    result = sock.connect_ex(('localhost', 8089))
+    result = sock.connect_ex(('localhost', 8080))
     if result == 0:
         print('TCP connection successful!')
 
         # Send WebSocket handshake
-        handshake = 'GET / HTTP/1.1\r\nHost: localhost:8089\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'
+        handshake = 'GET / HTTP/1.1\r\nHost: localhost:8080\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'
         sock.send(handshake.encode())
         print('WebSocket handshake sent')
 
