@@ -65,13 +65,17 @@ flowchart TD
 | Daily volume | `REJECTED_VOLUME_LIMIT` | Cumulative daily volume vs `maxDailyVolume` |
 | Daily loss | `REJECTED_DAILY_LOSS_LIMIT` | `dailyPnL` vs `dailyLossLimit` |
 | Drawdown | `REJECTED_DRAWDOWN_LIMIT` | Current drawdown vs `maxDrawdownPct` |
-| Exposure | `REJECTED_EXPOSURE_LIMIT` | Net/gross exposure vs limits |
+| Exposure | `REJECTED_EXPOSURE_LIMIT` | Projected net/gross exposure vs limits |
 
 Returns `APPROVED` if all checks pass.
 
+The optional `restingQuantity` argument is the unfilled quantity of the caller's open orders on the same side. The position and exposure checks assume that these orders fill as well. `BasicMarketMaker` passes it for every order.
+
+Exposure comes from the current positions, not from the traded volume: net exposure is the sum of position x mark price over all symbols, and gross exposure is the sum of the absolute values. An order that reduces a position therefore lowers the projected exposure. An order that increases a position is also checked with the whole position valued at the order price, because its fill sets the mark price.
+
 ### Post-Trade Updates
 
-`onFill(side, price, quantity, symbol)` updates position, daily volume, and exposure atomics. `onPnLUpdate(newPnL)` tracks peak PnL and drawdown, and triggers a trading halt if drawdown or daily loss limits are breached.
+`onFill(side, price, quantity, symbol)` updates position, daily volume, and exposure atomics. The fill price becomes the mark price of the symbol, and `updateMarkPrice(symbol, price)` revalues it between fills. `onPnLUpdate(newPnL)` tracks peak PnL and drawdown, and triggers a trading halt if drawdown or daily loss limits are breached.
 
 ### Auto-Hedging
 
