@@ -52,6 +52,7 @@ jobs:
         ./orderbook_tests
         ./lockfree_orderbook_tests
         ./risk_config_file_tests
+        ./risk_manager_tests
         ./strategy_tests
         ./execution_tests
         # The excluded tests fail for reasons of their own: the predictor uses

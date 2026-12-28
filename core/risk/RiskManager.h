@@ -113,10 +113,14 @@ public:
    * @param price Order price
    * @param quantity Order quantity
    * @param symbol Trading symbol
+   * @param restingQuantity Unfilled quantity of the caller's open orders on the
+   * same side of this symbol. The position and exposure checks assume that it
+   * fills too, at the price of this order.
    * @return RiskCheckResult indicating approval or rejection reason
    */
   RiskCheckResult checkOrder(OrderSide side, double price, double quantity,
-                             const std::string& symbol);
+                             const std::string& symbol,
+                             double restingQuantity = 0.0);
 
   /**
    * @brief Post-trade state update after a fill
@@ -127,6 +131,17 @@ public:
    */
   void onFill(OrderSide side, double price, double quantity,
               const std::string& symbol);
+
+  /**
+   * @brief Revalue the exposure of a symbol at a new market price
+   *
+   * Each fill also sets the mark price of its symbol. A price that is not
+   * positive, or a symbol without fills, is ignored.
+   *
+   * @param symbol Trading symbol
+   * @param price Current market price
+   */
+  void updateMarkPrice(const std::string& symbol, double price);
 
   /**
    * @brief Update PnL tracking and evaluate drawdown / daily loss breaches
@@ -266,6 +281,15 @@ private:
   std::unordered_map<std::string, std::shared_ptr<SymbolRiskState>>
       m_symbolStates;
   std::unordered_map<std::string, PerSymbolLimits> m_symbolLimits;
+
+  // Position and mark price of every symbol with a fill, registered or not.
+  // Net and gross exposure are derived from these.
+  struct SymbolExposure {
+    double position{0.0};
+    double markPrice{0.0};
+    double value() const { return position * markPrice; }
+  };
+  std::unordered_map<std::string, SymbolExposure> m_exposures;
   mutable std::shared_mutex
       m_symbolMutex; // shared for reads, exclusive for writes
 
@@ -274,6 +298,12 @@ private:
   HedgeCallback m_hedgeCallback;
   std::thread m_hedgeThread;
   std::atomic<bool> m_hedgeRunning{false};
+
+  /**
+   * @brief Recompute net and gross exposure, and the exposure of one symbol.
+   * Requires m_symbolMutex to be held exclusively.
+   */
+  void refreshExposure(const std::string& symbol);
 
   /**
    * @brief Background loop that periodically evaluates hedging
