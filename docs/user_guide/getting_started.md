@@ -165,6 +165,10 @@ PinnacleMM supports the following command line options:
 - `--lock-free`: Use lock-free data structures (default: enabled)
 - `--json-log`: Enable JSON structured data export (JSONL format)
 - `--json-log-file <file>`: JSON log file path (default: pinnaclemm_data.jsonl)
+- `--enable-visualization`: Serve the dashboard at `http://localhost:<viz-api-port>/`
+- `--viz-ws-port <port>`: WebSocket port of the dashboard (default: 8080)
+- `--viz-api-port <port>`: Port of the dashboard page and REST API (default: 8081)
+- `--static-dir <dir>`: Directory with the dashboard files (default: `visualization/static` next to the executable or one level up, then in the working directory)
 - `--backtest-output <dir>`: Backtest output directory (default: backtest_results)
 - `--initial-balance <val>`: Starting balance for backtest (default: 100000.0)
 - `--trading-fee <val>`: Trading fee as decimal, e.g. 0.001 = 0.1% (default: 0.001)

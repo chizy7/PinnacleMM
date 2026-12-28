@@ -101,6 +101,7 @@ cd build && ./pinnaclemm --mode simulation --symbol BTC-USD
 
 # With ML strategy and real-time dashboard
 ./pinnaclemm --mode simulation --enable-ml --enable-visualization
+# then open http://localhost:8081/ in a browser
 ```
 
 ### Live Trading Mode

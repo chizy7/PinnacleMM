@@ -13,6 +13,7 @@
 #include <boost/beast/websocket.hpp>
 #include <chrono>
 #include <deque>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
@@ -337,6 +338,15 @@ private:
 
 // Forward declaration for HTTP session
 class HttpSession;
+
+/**
+ * @brief Find the directory with the dashboard files
+ *
+ * Looks next to the executable (Docker image) and in its parent directory
+ * (binary in build/), so the result does not depend on the working directory.
+ * Falls back to "visualization/static" relative to the working directory.
+ */
+std::string findStaticRoot(const std::filesystem::path& executableDir);
 
 /**
  * @class RestAPIServer

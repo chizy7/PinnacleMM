@@ -564,6 +564,24 @@ TEST_F(RestSecurity, SetsSecurityHeaders) {
   EXPECT_EQ(res.count(http::field::access_control_allow_origin), 0u);
 }
 
+// The dashboard is found from the executable, not from the working directory
+TEST_F(RestSecurity, FindsStaticRootFromExecutableDirectory) {
+  const auto staticDir = base / "repo" / "visualization" / "static";
+  std::filesystem::create_directories(staticDir);
+  std::filesystem::create_directories(base / "repo" / "build");
+
+  // Without a dashboard there, the working directory is used as before
+  EXPECT_EQ(findStaticRoot(base / "repo" / "build"), "visualization/static");
+  EXPECT_EQ(findStaticRoot({}), "visualization/static");
+
+  write(staticDir / "index.html", "<html>repo</html>");
+  EXPECT_EQ(findStaticRoot(base / "repo" / "build"), staticDir.string());
+  EXPECT_EQ(findStaticRoot(base / "repo"), staticDir.string());
+
+  server.setStaticRoot(findStaticRoot(base / "repo" / "build"));
+  EXPECT_EQ(request("/").body(), "<html>repo</html>");
+}
+
 TEST(AccessPolicyTest, DefaultsToLoopback) {
   AccessPolicy policy;
   EXPECT_EQ(policy.bindAddress, "127.0.0.1");

@@ -8,28 +8,20 @@ PinnacleMM includes a robust real-time visualization system built on Boost.Beast
 
 ## Quick Testing
 
-### 1. Test Dashboard
+### 1. Dashboard
 
-The easiest way to test WebSocket connectivity is using the built-in test dashboard:
+The easiest way to test WebSocket connectivity is the dashboard itself, served by the REST API port:
 
 ```bash
 # Start PinnacleMM with visualization
 cd build
-# --viz-allowed-origins null lets a page opened from file:// connect (testing
-# only; leave it out otherwise)
-./pinnaclemm --mode simulation --enable-ml --enable-visualization --viz-ws-port 8089 --viz-api-port 8090 --viz-allowed-origins null
+./pinnaclemm --mode simulation --enable-ml --enable-visualization
 
-# Open test dashboard in browser
-open test_dashboard.html
-# or manually: file:///path/to/PinnacleMM/build/test_dashboard.html
+# Open the dashboard in a browser
+open http://localhost:8081/
 ```
 
-The test dashboard provides:
-- Real-time connection status
-- Message history with timestamps
-- Automatic subscription to performance data
-- Connection/disconnection controls
-- Error logging and diagnostics
+The page connects to WebSocket port 8080. If you start the server with another `--viz-ws-port`, enter that address in the connection settings.
 
 ### 2. Command Line Testing
 
@@ -41,16 +33,16 @@ python3 -c "
 import socket
 import time
 
-print('Testing WebSocket connection to localhost:8089...')
+print('Testing WebSocket connection to localhost:8080...')
 try:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.settimeout(5)
-    result = sock.connect_ex(('localhost', 8089))
+    result = sock.connect_ex(('localhost', 8080))
     if result == 0:
         print('TCP connection successful!')
 
         # Send WebSocket handshake
-        handshake = 'GET / HTTP/1.1\r\nHost: localhost:8089\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'
+        handshake = 'GET / HTTP/1.1\r\nHost: localhost:8080\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'
         sock.send(handshake.encode())
         print('WebSocket handshake sent')
 
@@ -211,13 +203,6 @@ If you experience slow updates or high latency:
 - Coinbase-specific indicators
 - "LIVE TRADING" status indicators
 - Real-time market data integration
-
-### 3. Test Dashboard (`build/test_dashboard.html`)
-- Minimal interface for connection testing
-- Real-time connection status
-- Message logging
-- Connection diagnostics
-- Useful for troubleshooting
 
 ## Technical Architecture
 
