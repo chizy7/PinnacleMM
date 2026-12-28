@@ -496,6 +496,12 @@ if(BUILD_TESTS)
                         GTest::gtest Threads::Threads)
   add_test(NAME RiskManagerTests COMMAND risk_manager_tests)
 
+  # Risk config file tests
+  add_executable(risk_config_file_tests tests/unit/RiskConfigFileTests.cpp)
+  target_link_libraries(risk_config_file_tests core risk GTest::gtest_main
+                        GTest::gtest Threads::Threads)
+  add_test(NAME RiskConfigFileTests COMMAND risk_config_file_tests)
+
   # Circuit Breaker tests
   add_executable(circuit_breaker_tests tests/unit/CircuitBreakerTests.cpp)
   target_link_libraries(circuit_breaker_tests core risk GTest::gtest_main
