@@ -6,6 +6,7 @@
 #include "core/risk/CircuitBreaker.h"
 #include "core/risk/DisasterRecovery.h"
 #include "core/risk/RiskConfig.h"
+#include "core/risk/RiskConfigFile.h"
 #include "core/risk/RiskManager.h"
 #include "core/risk/VaREngine.h"
 #include "core/utils/AuditLogger.h"
@@ -361,6 +362,22 @@ int main(int argc, char* argv[]) {
     }
     spdlog::set_default_logger(logger);
 
+    // Load risk configuration before anything else starts: running with other
+    // limits than the operator configured is worse than not running
+    if (vm["config"].defaulted()) {
+      configFile = pinnacle::risk::resolveFromProjectRoot(configFile);
+    }
+    pinnacle::risk::RiskConfig riskConfig;
+    try {
+      riskConfig = pinnacle::risk::loadRiskConfigFile(configFile);
+    } catch (const std::exception& e) {
+      spdlog::error("{}. Pass a valid file with --config.", e.what());
+      return 1;
+    }
+    spdlog::info("Risk configuration loaded from {}", configFile);
+    spdlog::info("Effective risk limits: {}",
+                 riskConfig.toJson()["risk_management"]["limits"].dump());
+
     if (multiInstrument) {
       std::string symbolList;
       for (size_t i = 0; i < symbols.size(); ++i) {
@@ -413,20 +430,6 @@ int main(int argc, char* argv[]) {
       spdlog::error("Please check logs for details or remove data directory to "
                     "start fresh.");
       return 1;
-    }
-
-    // Load risk configuration from config file
-    pinnacle::risk::RiskConfig riskConfig;
-    try {
-      std::ifstream configStream(configFile);
-      if (configStream.is_open()) {
-        nlohmann::json configJson;
-        configStream >> configJson;
-        riskConfig = pinnacle::risk::RiskConfig::fromJson(configJson);
-        spdlog::info("Risk configuration loaded from {}", configFile);
-      }
-    } catch (const std::exception& e) {
-      spdlog::warn("Failed to load risk config, using defaults: {}", e.what());
     }
 
     // Initialize Risk Manager
