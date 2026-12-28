@@ -78,6 +78,110 @@ TEST_F(LockFreeOrderBookTest, AddOrder) {
   EXPECT_EQ(orderBook->getMidPrice(), 10050.0);
 }
 
+// Decimal quantities are not exact in binary: 0.1 + 0.2 > 0.3 and
+// 0.03 + (0.33 - 0.03) > 0.33
+TEST_F(LockFreeOrderBookTest, ExecuteOrderWithInexactQuantities) {
+  auto order = createSellOrder(10100.0, 0.3);
+  ASSERT_TRUE(orderBook->addOrder(order));
+
+  EXPECT_TRUE(orderBook->executeOrder(order->getOrderId(), 0.1));
+  EXPECT_EQ(order->getStatus(), OrderStatus::PARTIALLY_FILLED);
+  EXPECT_TRUE(orderBook->executeOrder(order->getOrderId(), 0.2));
+
+  EXPECT_EQ(order->getStatus(), OrderStatus::FILLED);
+  EXPECT_EQ(order->getRemainingQuantity(), 0.0);
+  EXPECT_EQ(orderBook->getOrderCount(), 0);
+  EXPECT_EQ(orderBook->getAskLevels(1).size(), 0);
+}
+
+TEST_F(LockFreeOrderBookTest, MarketOrderFillsTheBestPriceCompletely) {
+  auto best = createSellOrder(10100.0, 0.33);
+  auto worse = createSellOrder(10200.0, 1.0);
+  ASSERT_TRUE(orderBook->addOrder(best));
+  ASSERT_TRUE(orderBook->addOrder(worse));
+
+  std::vector<std::pair<std::string, double>> fills;
+  orderBook->executeMarketOrder(OrderSide::BUY, 0.03, fills);
+  double executed =
+      orderBook->executeMarketOrder(OrderSide::BUY, 0.33 - 0.03, fills);
+
+  EXPECT_DOUBLE_EQ(executed, 0.30);
+  ASSERT_EQ(fills.size(), 1);
+  EXPECT_EQ(fills[0].first, best->getOrderId());
+  EXPECT_EQ(best->getStatus(), OrderStatus::FILLED);
+  EXPECT_EQ(worse->getFilledQuantity(), 0.0);
+  EXPECT_EQ(orderBook->getBestAskPrice(), 10200.0);
+}
+
+TEST_F(LockFreeOrderBookTest, MarketOrderLeavesNoDust) {
+  // 0.3 - 0.1 - 0.2 leaves 5.6e-17 of the market order, which must not trade
+  // with the next order
+  auto first = createBuyOrder(10000.0, 0.1);
+  auto second = createBuyOrder(9900.0, 0.2 - 5e-17);
+  auto third = createBuyOrder(9800.0, 1.0);
+  ASSERT_TRUE(orderBook->addOrder(first));
+  ASSERT_TRUE(orderBook->addOrder(second));
+  ASSERT_TRUE(orderBook->addOrder(third));
+
+  std::vector<std::pair<std::string, double>> fills;
+  orderBook->executeMarketOrder(OrderSide::SELL, 0.3, fills);
+
+  EXPECT_EQ(fills.size(), 2);
+  EXPECT_EQ(third->getStatus(), OrderStatus::NEW);
+  EXPECT_EQ(orderBook->getOrderCount(), 1);
+}
+
+TEST_F(LockFreeOrderBookTest, RepeatedDecimalFillsCompleteAnOrder) {
+  // Every split of a quantity into two decimal parts must complete the order
+  for (int total = 2; total <= 100; ++total) {
+    for (int part = 1; part < total; ++part) {
+      auto order = createSellOrder(10100.0, total / 100.0);
+      ASSERT_TRUE(orderBook->addOrder(order));
+      ASSERT_TRUE(orderBook->executeOrder(order->getOrderId(), part / 100.0));
+      ASSERT_TRUE(orderBook->executeOrder(order->getOrderId(),
+                                          order->getRemainingQuantity()));
+      ASSERT_EQ(order->getStatus(), OrderStatus::FILLED)
+          << part << " of " << total;
+      ASSERT_EQ(orderBook->getOrderCount(), 0);
+    }
+  }
+}
+
+TEST_F(LockFreeOrderBookTest, SmallestLotIsNotRounding) {
+  for (double quantity : {1000.0, 20000.0, 1000000.0}) {
+    orderBook->clear();
+    auto order = createSellOrder(10100.0, quantity);
+    ASSERT_TRUE(orderBook->addOrder(order));
+
+    EXPECT_FALSE(
+        orderBook->executeOrder(order->getOrderId(), quantity + 0.00000001));
+    EXPECT_TRUE(
+        orderBook->executeOrder(order->getOrderId(), quantity - 0.00000001));
+    EXPECT_EQ(order->getStatus(), OrderStatus::PARTIALLY_FILLED) << quantity;
+    EXPECT_EQ(orderBook->getOrderCount(), 1) << quantity;
+  }
+}
+
+TEST_F(LockFreeOrderBookTest, RoundedFillKeepsTheLevelVolumeExact) {
+  auto order = createSellOrder(10100.0, 1000.0);
+  ASSERT_TRUE(orderBook->addOrder(order));
+  ASSERT_TRUE(orderBook->addOrder(createSellOrder(10100.0, 1.0)));
+
+  // Within the tolerance, so the order is filled with exactly 1000
+  ASSERT_TRUE(orderBook->executeOrder(order->getOrderId(), 1000.0 + 5e-10));
+  EXPECT_EQ(order->getStatus(), OrderStatus::FILLED);
+  EXPECT_EQ(orderBook->getVolumeAtPrice(10100.0), 1.0);
+}
+
+TEST_F(LockFreeOrderBookTest, FillRejectsNaN) {
+  auto order = createSellOrder(10100.0, 1.0);
+  ASSERT_TRUE(orderBook->addOrder(order));
+
+  EXPECT_FALSE(orderBook->executeOrder(
+      order->getOrderId(), std::numeric_limits<double>::quiet_NaN()));
+  EXPECT_EQ(order->getFilledQuantity(), 0.0);
+}
+
 TEST_F(LockFreeOrderBookTest, GetBidLevelsZeroDepth) {
   auto buyOrder1 = createBuyOrder(100.0, 1.0);
 

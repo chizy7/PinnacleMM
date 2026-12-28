@@ -416,14 +416,11 @@ bool LockFreeOrderBook::executeOrder(const std::string& orderId,
     return false;
   }
 
-  // Check if quantity is valid
-  if (quantity <= 0 || quantity > order->getRemainingQuantity()) {
-    return false;
-  }
-
-  // Execute the order
+  // Execute the order. fill() rejects a quantity that is not positive or that
+  // exceeds what remains.
   uint64_t timestamp = utils::TimeUtils::getCurrentNanos();
-  if (!order->fill(quantity, timestamp)) {
+  double applied = 0.0;
+  if (!order->fill(quantity, timestamp, &applied)) {
     return false;
   }
 
@@ -436,7 +433,7 @@ bool LockFreeOrderBook::executeOrder(const std::string& orderId,
       // Subtract the filled quantity from the level total.
       // This must happen before removeOrder, because removeOrder subtracts
       // getRemainingQuantity() which is 0 for fully filled orders.
-      level->subtractQuantity(quantity);
+      level->subtractQuantity(applied);
 
       // If order is fully filled, remove it
       if (order->getStatus() == OrderStatus::FILLED) {
@@ -455,7 +452,7 @@ bool LockFreeOrderBook::executeOrder(const std::string& orderId,
     std::shared_ptr<LockFreePriceLevel> level = m_asks.findLevel(price);
     if (level) {
       // Subtract the filled quantity from the level total
-      level->subtractQuantity(quantity);
+      level->subtractQuantity(applied);
 
       // If order is fully filled, remove it
       if (order->getStatus() == OrderStatus::FILLED) {
@@ -586,13 +583,18 @@ double LockFreeOrderBook::executeMarketOrder(
         if (order && order->isActive()) {
           double fillQty =
               std::min(remainingQty, order->getRemainingQuantity());
-          if (order->fill(fillQty, utils::TimeUtils::getCurrentNanos())) {
+          double applied = 0.0;
+          if (order->fill(fillQty, utils::TimeUtils::getCurrentNanos(),
+                          &applied)) {
             fills.emplace_back(order->getOrderId(), fillQty);
             remainingQty -= fillQty;
             executedQuantity += fillQty;
+            if (remainingQty <= Order::quantityTolerance(quantity)) {
+              remainingQty = 0.0; // only a rounding error is left
+            }
 
             // Subtract fill from level total before potential removal
-            level->subtractQuantity(fillQty);
+            level->subtractQuantity(applied);
 
             if (order->getStatus() == OrderStatus::FILLED) {
               filledOrders.push_back(order->getOrderId());
@@ -630,13 +632,18 @@ double LockFreeOrderBook::executeMarketOrder(
         if (order && order->isActive()) {
           double fillQty =
               std::min(remainingQty, order->getRemainingQuantity());
-          if (order->fill(fillQty, utils::TimeUtils::getCurrentNanos())) {
+          double applied = 0.0;
+          if (order->fill(fillQty, utils::TimeUtils::getCurrentNanos(),
+                          &applied)) {
             fills.emplace_back(order->getOrderId(), fillQty);
             remainingQty -= fillQty;
             executedQuantity += fillQty;
+            if (remainingQty <= Order::quantityTolerance(quantity)) {
+              remainingQty = 0.0; // only a rounding error is left
+            }
 
             // Subtract fill from level total before potential removal
-            level->subtractQuantity(fillQty);
+            level->subtractQuantity(applied);
 
             if (order->getStatus() == OrderStatus::FILLED) {
               filledOrders.push_back(order->getOrderId());

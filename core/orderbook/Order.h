@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -86,6 +87,15 @@ public:
     return m_filledQuantity.load(std::memory_order_relaxed);
   }
   double getRemainingQuantity() const;
+
+  // Quantities are decimals stored as doubles, so sums of fills are off by a
+  // few units in the last place. A difference up to this tolerance is rounding,
+  // not quantity. The cap keeps it below the smallest lot (1e-8) for large
+  // orders too.
+  static double quantityTolerance(double quantity) {
+    return std::min(quantity * 1e-12, 1e-9);
+  }
+
   uint64_t getTimestamp() const { return m_timestamp; }
   uint64_t getLastUpdateTime() const {
     return m_lastUpdateTime.load(std::memory_order_relaxed);
@@ -93,7 +103,10 @@ public:
 
   // Setters and modifiers
   void updateStatus(OrderStatus newStatus);
-  bool fill(double fillQuantity, uint64_t timestamp);
+  // On success, applied (if given) receives the change of the filled quantity.
+  // It differs from fillQuantity when the fill was rounded to complete the
+  // order
+  bool fill(double fillQuantity, uint64_t timestamp, double* applied = nullptr);
   bool cancel(uint64_t timestamp);
   bool reject(uint64_t timestamp);
   bool expire(uint64_t timestamp);

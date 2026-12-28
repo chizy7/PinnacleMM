@@ -178,12 +178,8 @@ bool OrderBook::executeOrder(const std::string& orderId, double quantity) {
 
   std::shared_ptr<Order> order = orderIt->second;
 
-  // Check if quantity is valid
-  if (quantity <= 0 || quantity > order->getRemainingQuantity()) {
-    return false;
-  }
-
-  // Execute the order
+  // Execute the order. fill() rejects a quantity that is not positive or that
+  // exceeds what remains.
   uint64_t timestamp = utils::TimeUtils::getCurrentNanos();
   if (!order->fill(quantity, timestamp)) {
     return false;
@@ -289,6 +285,9 @@ double OrderBook::executeMarketOrder(
           // Update remaining quantity
           remainingQuantity -= fillQuantity;
           executedQuantity += fillQuantity;
+          if (remainingQuantity <= Order::quantityTolerance(quantity)) {
+            remainingQuantity = 0.0; // only a rounding error is left
+          }
 
           // Remove fully filled orders
           if (order->getStatus() == OrderStatus::FILLED) {
@@ -336,6 +335,9 @@ double OrderBook::executeMarketOrder(
           // Update remaining quantity
           remainingQuantity -= fillQuantity;
           executedQuantity += fillQuantity;
+          if (remainingQuantity <= Order::quantityTolerance(quantity)) {
+            remainingQuantity = 0.0; // only a rounding error is left
+          }
 
           // Remove fully filled orders
           if (order->getStatus() == OrderStatus::FILLED) {
@@ -1163,12 +1165,8 @@ bool OrderBook::executeOrderInternal(const std::string& orderId,
 
   std::shared_ptr<Order> order = orderIt->second;
 
-  // Check if quantity is valid
-  if (quantity <= 0 || quantity > order->getRemainingQuantity()) {
-    return false;
-  }
-
-  // Execute the order
+  // Execute the order. fill() rejects a quantity that is not positive or that
+  // exceeds what remains.
   uint64_t timestamp = utils::TimeUtils::getCurrentNanos();
   if (!order->fill(quantity, timestamp)) {
     return false;
