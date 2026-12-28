@@ -373,6 +373,54 @@ TEST_F(RiskManagerTest, ReducingOrderPassesAtTheGrossLimit) {
             RiskCheckResult::REJECTED_EXPOSURE_LIMIT);
 }
 
+TEST_F(RiskManagerTest, IncreasingOrderRevaluesThePosition) {
+  auto& rm = RiskManager::getInstance();
+  auto limits = defaultLimits();
+  limits.maxGrossExposure = 1150.0;
+  rm.initialize(limits);
+  rm.onFill(OrderSide::BUY, 100.0, 10.0, "BTC-USD");
+
+  // The fill at 110 would value all 11 units at 110, which is 1210
+  EXPECT_EQ(rm.checkOrder(OrderSide::BUY, 110.0, 1.0, "BTC-USD"),
+            RiskCheckResult::REJECTED_EXPOSURE_LIMIT);
+  EXPECT_EQ(rm.checkOrder(OrderSide::BUY, 104.0, 1.0, "BTC-USD"),
+            RiskCheckResult::APPROVED);
+  // Resting orders are part of the revalued position: 11.4 x 104 is 1185.6
+  EXPECT_EQ(rm.checkOrder(OrderSide::BUY, 104.0, 0.5, "BTC-USD", 0.9),
+            RiskCheckResult::REJECTED_EXPOSURE_LIMIT);
+
+  // The net limit follows the same rule
+  limits.maxGrossExposure = 1e6;
+  limits.maxNetExposure = 1150.0;
+  rm.updateLimits(limits);
+  EXPECT_EQ(rm.checkOrder(OrderSide::BUY, 110.0, 1.0, "BTC-USD"),
+            RiskCheckResult::REJECTED_EXPOSURE_LIMIT);
+}
+
+TEST_F(RiskManagerTest, LowBidDoesNotHideExposure) {
+  auto& rm = RiskManager::getInstance();
+  auto limits = defaultLimits();
+  limits.maxGrossExposure = 1000.0;
+  rm.initialize(limits);
+  rm.onFill(OrderSide::BUY, 100.0, 10.0, "BTC-USD");
+
+  // 11 units at 50 are only 550, but the position is worth 1000 now
+  EXPECT_EQ(rm.checkOrder(OrderSide::BUY, 50.0, 1.0, "BTC-USD"),
+            RiskCheckResult::REJECTED_EXPOSURE_LIMIT);
+}
+
+TEST_F(RiskManagerTest, ReducingOrderAboveTheMarkPricePasses) {
+  auto& rm = RiskManager::getInstance();
+  auto limits = defaultLimits();
+  limits.maxGrossExposure = 1000.0;
+  rm.initialize(limits);
+  rm.onFill(OrderSide::BUY, 100.0, 10.0, "BTC-USD");
+
+  // 9.9 units at 102 are 1009.8, but the order only reduces the position
+  EXPECT_EQ(rm.checkOrder(OrderSide::SELL, 102.0, 0.1, "BTC-USD"),
+            RiskCheckResult::APPROVED);
+}
+
 TEST_F(RiskManagerTest, RestingOrdersCountTowardsLimits) {
   auto& rm = RiskManager::getInstance();
   auto limits = defaultLimits();
@@ -403,8 +451,14 @@ TEST_F(RiskManagerTest, ExposureSurvivesJsonRoundTrip) {
   auto saved = rm.toJson();
 
   rm.initialize(defaultLimits());
+  rm.registerSymbol("BTC-USD");
+  rm.registerSymbol("SOL-USD");
+  rm.onFill(OrderSide::BUY, 10.0, 1.0, "SOL-USD");
   rm.fromJson(saved);
   EXPECT_DOUBLE_EQ(rm.getState().grossExposure, 600.0);
+  EXPECT_DOUBLE_EQ(rm.getSymbolState("BTC-USD")->exposure.load(), 500.0);
+  // Not in the saved state
+  EXPECT_EQ(rm.getSymbolState("SOL-USD")->exposure.load(), 0.0);
 
   // Closing one restored position leaves the other
   rm.onFill(OrderSide::SELL, 100.0, 5.0, "BTC-USD");

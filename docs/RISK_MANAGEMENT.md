@@ -71,7 +71,7 @@ Returns `APPROVED` if all checks pass.
 
 The optional `restingQuantity` argument is the unfilled quantity of the caller's open orders on the same side. The position and exposure checks assume that these orders fill as well. `BasicMarketMaker` passes it for every order.
 
-Exposure comes from the current positions, not from the traded volume: net exposure is the sum of position x mark price over all symbols, and gross exposure is the sum of the absolute values. An order that reduces a position therefore lowers the projected exposure.
+Exposure comes from the current positions, not from the traded volume: net exposure is the sum of position x mark price over all symbols, and gross exposure is the sum of the absolute values. An order that reduces a position therefore lowers the projected exposure. An order that increases a position is also checked with the whole position valued at the order price, because its fill sets the mark price.
 
 ### Post-Trade Updates
 

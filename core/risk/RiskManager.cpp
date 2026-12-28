@@ -134,13 +134,15 @@ RiskCheckResult RiskManager::checkOrder(OrderSide side, double price,
   double projectedPos = currentPos + signedQuantity;
   double maxPos = m_limits.maxPositionSize;
 
-  // Check per-symbol position limit if available, and read the exposure of the
-  // symbol for the exposure check below
+  // Check per-symbol position limit if available, and read the position and
+  // exposure of the symbol for the exposure check below
+  double symbolPosition = 0.0;
   double symbolExposure = 0.0;
   {
     std::shared_lock<std::shared_mutex> lock(m_symbolMutex);
     auto exposureIt = m_exposures.find(symbol);
     if (exposureIt != m_exposures.end()) {
+      symbolPosition = exposureIt->second.position;
       symbolExposure = exposureIt->second.value();
     }
     auto limIt = m_symbolLimits.find(symbol);
@@ -198,17 +200,29 @@ RiskCheckResult RiskManager::checkOrder(OrderSide side, double price,
   double net = m_netExposure.load(std::memory_order_relaxed);
   // Only the exposure of this symbol changes, and it shrinks when the order
   // reduces the position
-  double exposureChange = signedQuantity * price;
-  double projectedGross = gross - std::abs(symbolExposure) +
-                          std::abs(symbolExposure + exposureChange);
-  double projectedNet = net + exposureChange;
-
   double maxGross = m_limits.maxGrossExposure;
   double maxNet = m_limits.maxNetExposure;
   double maxNotional = m_limits.maxNotionalExposure;
+  auto exceedsLimits = [&](double projectedSymbolExposure) {
+    double projectedGross =
+        gross - std::abs(symbolExposure) + std::abs(projectedSymbolExposure);
+    double projectedNet = net - symbolExposure + projectedSymbolExposure;
+    return projectedGross > maxGross || std::abs(projectedNet) > maxNet;
+  };
 
-  if (projectedGross > maxGross || std::abs(projectedNet) > maxNet ||
-      notional > maxNotional) {
+  // The current position keeps its mark price here, so that an order far below
+  // the market does not make it look smaller
+  bool exceeds = exceedsLimits(symbolExposure + signedQuantity * price);
+
+  // A fill also revalues the whole position at the fill price. An order that
+  // reduces the position is not rejected for that: the price moved the
+  // exposure, not the order.
+  double projectedSymbolPosition = symbolPosition + signedQuantity;
+  if (std::abs(projectedSymbolPosition) > std::abs(symbolPosition)) {
+    exceeds = exceeds || exceedsLimits(projectedSymbolPosition * price);
+  }
+
+  if (exceeds || notional > maxNotional) {
     AUDIT_ORDER_ACTIVITY("system", "", "rejected_exposure", symbol, false);
     return RiskCheckResult::REJECTED_EXPOSURE_LIMIT;
   }
@@ -288,7 +302,7 @@ void RiskManager::updateMarkPrice(const std::string& symbol, double price) {
   }
   std::unique_lock<std::shared_mutex> lock(m_symbolMutex);
   auto it = m_exposures.find(symbol);
-  if (it == m_exposures.end()) {
+  if (it == m_exposures.end() || it->second.markPrice == price) {
     return;
   }
   it->second.markPrice = price;
@@ -576,10 +590,12 @@ void RiskManager::setHedgeCallback(HedgeCallback callback) {
 // JSON serialization
 // ---------------------------------------------------------------------------
 nlohmann::json RiskManager::toJson() const {
-  RiskState state = getState();
+  RiskState state;
   nlohmann::json symbolExposures = nlohmann::json::object();
   {
+    // Read the totals under the same lock as the symbols they are the sum of
     std::shared_lock<std::shared_mutex> lock(m_symbolMutex);
+    state = getState();
     for (const auto& [symbol, exposure] : m_exposures) {
       symbolExposures[symbol] = {{"position", exposure.position},
                                  {"mark_price", exposure.markPrice}};
@@ -632,6 +648,12 @@ void RiskManager::fromJson(const nlohmann::json& j) {
     for (const auto& [symbol, exposure] : symbolExposures.items()) {
       m_exposures[symbol] = {exposure.value("position", 0.0),
                              exposure.value("mark_price", 0.0)};
+    }
+    for (const auto& [symbol, symbolState] : m_symbolStates) {
+      auto it = m_exposures.find(symbol);
+      symbolState->exposure.store(
+          it != m_exposures.end() ? std::abs(it->second.value()) : 0.0,
+          std::memory_order_release);
     }
   }
 
