@@ -1,38 +1,38 @@
 {
   "context": {
-    "date": "2026-12-27T21:04:41+00:00",
-    "host_name": "runnervmee2he",
+    "date": "2026-12-28T00:55:01+00:00",
+    "host_name": "ip-10-0-130-40",
     "executable": "./latency_benchmark",
     "num_cpus": 4,
-    "mhz_per_cpu": 3243,
+    "mhz_per_cpu": 3605,
     "cpu_scaling_enabled": false,
     "caches": [
       {
         "type": "Data",
         "level": 1,
-        "size": 32768,
+        "size": 49152,
         "num_sharing": 2
       },
       {
         "type": "Instruction",
         "level": 1,
-        "size": 32768,
+        "size": 65536,
         "num_sharing": 2
       },
       {
         "type": "Unified",
         "level": 2,
-        "size": 524288,
+        "size": 2097152,
         "num_sharing": 2
       },
       {
         "type": "Unified",
         "level": 3,
-        "size": 33554432,
+        "size": 503316480,
         "num_sharing": 4
       }
     ],
-    "load_avg": [3.25586,1.97559,0.848145],
+    "load_avg": [3.08789,1.43994,0.557129],
     "library_version": "1.9.1",
     "library_build_type": "debug",
     "json_schema_version": 1
@@ -47,9 +47,9 @@
       "repetitions": 1,
       "repetition_index": 0,
       "threads": 1,
-      "iterations": 32374,
-      "real_time": 6.4568654969526578e+04,
-      "cpu_time": 6.4775309631185366e+04,
+      "iterations": 59805,
+      "real_time": 1.1425471231511538e+05,
+      "cpu_time": 1.1453647355572277e+05,
       "time_unit": "ns"
     },
     {
@@ -61,9 +61,9 @@
       "repetitions": 1,
       "repetition_index": 0,
       "threads": 1,
-      "iterations": 40687731,
-      "real_time": 1.7286346785963485e+01,
-      "cpu_time": 1.7282641320057888e+01,
+      "iterations": 22734604,
+      "real_time": 3.0827082495037097e+01,
+      "cpu_time": 3.0825760765395341e+01,
       "time_unit": "ns"
     }
   ]
