@@ -65,6 +65,32 @@ TEST_F(RiskConfigFile, RejectsContentThatIsNotAValidConfig) {
   }
 }
 
+TEST_F(RiskConfigFile, RejectsSectionsThatWouldBeSkipped) {
+  for (const char* content :
+       {R"({"risk_management": []})", R"({"risk_management": null})",
+        R"({"risk_management": {"per_symbol_limits":
+            {"symbol": "BTC-USD", "max_position_size": 0.1}}})",
+        R"({"risk_management": {"per_symbol_limits": ["BTC-USD"]}})",
+        R"({"risk_management": {"per_symbol_limits":
+            [{"max_position_size": 0.1}]}})"}) {
+    const std::string path = write(content);
+    EXPECT_EQ(loadError(path).find("Cannot read config file " + path + ": "),
+              0u)
+        << content;
+  }
+}
+
+TEST_F(RiskConfigFile, LoadsPerSymbolLimitsAndAcceptsMissingSections) {
+  const auto config =
+      loadRiskConfigFile(write(R"({"risk_management": {"per_symbol_limits":
+                [{"symbol": "BTC-USD", "max_position_size": 0.1}]}})"));
+  ASSERT_EQ(config.perSymbolLimits.size(), 1u);
+  EXPECT_DOUBLE_EQ(config.perSymbolLimits[0].maxPositionSize, 0.1);
+
+  EXPECT_EQ(loadError(write("{}")), "");
+  EXPECT_EQ(loadError(write(R"({"risk_management": {}})")), "");
+}
+
 TEST(ResolveFromProjectRoot, UsesTheParentOfTheBuildDirectory) {
   const std::string path = "config/default_config.json";
   EXPECT_EQ(resolveFromProjectRoot(path, "/repo/build"),

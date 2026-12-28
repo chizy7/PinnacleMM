@@ -159,7 +159,7 @@ PinnacleMM supports the following command line options:
 - `--symbol <symbol>`: Trading symbol (default: BTC-USD)
 - `--mode <mode>`: Trading mode (simulation/live/backtest) (default: simulation)
 - `--exchange <name>`: Exchange name (coinbase/kraken/gemini/binance/bitstamp)
-- `--config <file>`: Configuration file with the risk limits (default: `config/default_config.json` in the project root). PinnacleMM does not start if the file cannot be opened or parsed
+- `--config <file>`: Configuration file with the risk limits (default: `config/default_config.json`). The default is found when you start PinnacleMM from the project root or its `build/` directory. From any other directory, pass `--config`. A relative path that you pass is resolved from the working directory. PinnacleMM does not start if the file cannot be opened or parsed
 - `--logfile <file>`: Log file (default: pinnaclemm.log)
 - `--verbose`: Enable verbose output with real-time market data
 - `--lock-free`: Use lock-free data structures (default: enabled)

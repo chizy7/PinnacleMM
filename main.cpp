@@ -388,8 +388,8 @@ int main(int argc, char* argv[]) {
       return 1;
     }
     spdlog::info("Risk configuration loaded from {}", configFile);
-    spdlog::info("Effective risk limits: {}",
-                 riskConfig.toJson()["risk_management"]["limits"].dump());
+    spdlog::info("Effective risk settings: {}",
+                 riskConfig.toJson()["risk_management"].dump());
 
     if (multiInstrument) {
       std::string symbolList;
