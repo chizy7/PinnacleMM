@@ -30,6 +30,37 @@ resolveFromProjectRoot(const std::string& path,
 }
 
 /**
+ * @brief Reject risk sections that RiskConfig::fromJson would silently skip
+ *
+ * A missing section is fine and keeps its defaults.
+ */
+inline void validateRiskSections(const nlohmann::json& config) {
+  if (!config.is_object()) {
+    throw std::runtime_error("expected a JSON object");
+  }
+  const auto riskManagement = config.find("risk_management");
+  if (riskManagement == config.end()) {
+    return;
+  }
+  if (!riskManagement->is_object()) {
+    throw std::runtime_error("risk_management must be an object");
+  }
+  const auto perSymbol = riskManagement->find("per_symbol_limits");
+  if (perSymbol == riskManagement->end()) {
+    return;
+  }
+  if (!perSymbol->is_array()) {
+    throw std::runtime_error("per_symbol_limits must be an array");
+  }
+  for (const auto& entry : *perSymbol) {
+    if (!entry.is_object() || entry.value("symbol", std::string{}).empty()) {
+      throw std::runtime_error("per_symbol_limits has an entry without a "
+                               "symbol");
+    }
+  }
+}
+
+/**
  * @brief Read the configuration file and its risk settings
  *
  * @throws std::runtime_error if the file cannot be opened, is not a JSON object
@@ -44,9 +75,7 @@ inline RiskConfig loadRiskConfigFile(const std::string& path) {
 
   try {
     const nlohmann::json config = nlohmann::json::parse(stream);
-    if (!config.is_object()) {
-      throw std::runtime_error("expected a JSON object");
-    }
+    validateRiskSections(config);
     return RiskConfig::fromJson(config);
   } catch (const std::exception& e) {
     throw std::runtime_error("Cannot read config file " + path + ": " +

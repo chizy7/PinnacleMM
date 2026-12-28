@@ -123,6 +123,9 @@ jobs:
         cp build/pinnaclemm release_assets/
         cp build/*_benchmark release_assets/ || true
         cp build/*_test* release_assets/ || true
+        # PinnacleMM does not start without its configuration file
+        mkdir -p release_assets/config
+        cp config/default_config.json release_assets/config/
         cp README.md release_assets/
         cp performance_report.md release_assets/
 
