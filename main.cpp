@@ -27,11 +27,15 @@
 #endif
 
 #include <atomic>
+#ifdef BUILD_VISUALIZATION
+#include <boost/dll/runtime_symbol_info.hpp>
+#endif
 #include <boost/filesystem.hpp>
 #include <boost/program_options.hpp>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <spdlog/sinks/basic_file_sink.h>
@@ -230,7 +234,11 @@ int main(int argc, char* argv[]) {
             "viz-allowed-origins", po::value<std::string>()->default_value(""),
             "Comma-separated extra browser origins allowed to open the "
             "WebSocket (e.g. https://dash.example.com, or null for a "
-            "dashboard opened from file://)")
+            "dashboard opened from file://)")(
+            "static-dir", po::value<std::string>(),
+            "Directory with the dashboard files (default: "
+            "visualization/static next to the executable or one level up, "
+            "then in the working directory)")
 #endif
             ("json-log", po::bool_switch()->default_value(false),
              "Enable JSON structured logging to file")(
@@ -337,6 +345,11 @@ int main(int argc, char* argv[]) {
                                                vm["viz-ws-port"].as<int>()));
       checks.emplace_back("--viz-api-port", InputValidator::validatePort(
                                                 vm["viz-api-port"].as<int>()));
+      if (vm.count("static-dir")) {
+        checks.emplace_back("--static-dir",
+                            InputValidator::validateFilePath(
+                                vm["static-dir"].as<std::string>(), true));
+      }
 #endif
 
       for (const auto& check : checks) {
@@ -762,6 +775,18 @@ int main(int argc, char* argv[]) {
       vizConfig.webSocketPort = vm["viz-ws-port"].as<int>();
       vizConfig.restApiPort = vm["viz-api-port"].as<int>();
       vizConfig.bindAddress = vm["viz-bind"].as<std::string>();
+      if (vm.count("static-dir")) {
+        vizConfig.staticFilesPath = vm["static-dir"].as<std::string>();
+      } else {
+        // An empty path if the location is unknown: only the working directory
+        // is tried then
+        boost::dll::fs::error_code locationError;
+        std::error_code ec;
+        const auto executable = std::filesystem::canonical(
+            boost::dll::program_location(locationError).string(), ec);
+        vizConfig.staticFilesPath =
+            pinnacle::visualization::findStaticRoot(executable.parent_path());
+      }
       {
         std::istringstream origins(vm["viz-allowed-origins"].as<std::string>());
         std::string origin;

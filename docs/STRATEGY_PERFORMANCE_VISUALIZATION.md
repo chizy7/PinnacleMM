@@ -101,7 +101,7 @@ make -j$(nproc)
 
 ### Accessing the Dashboard
 1. **Start PinnacleMM** with visualization enabled
-2. **Open web browser** and navigate to: `http://localhost:8081/` (served by the REST API port; run from the repository root). The servers listen on `127.0.0.1` only unless `--viz-bind` is given; see `docs/security/credentials.md` for exposure, token and origin settings.
+2. **Open web browser** and navigate to: `http://localhost:8081/` (served by the REST API port, `--viz-api-port`). The files come from `visualization/static` next to the executable or one level up, so this also works from `build/`; use `--static-dir <dir>` for another location. The directory in use is logged at startup. The servers listen on `127.0.0.1` only unless `--viz-bind` is given; see `docs/security/credentials.md` for exposure, token and origin settings.
 3. **Connect to server** using the connection settings (localhost:8080 by default)
 4. **Select strategy** from the dropdown to begin monitoring
 

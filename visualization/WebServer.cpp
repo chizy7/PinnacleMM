@@ -1384,6 +1384,20 @@ void HttpSession::onWrite(beast::error_code ec, std::size_t bytes_transferred,
   doRead();
 }
 
+std::string findStaticRoot(const std::filesystem::path& executableDir) {
+  namespace fs = std::filesystem;
+  const fs::path relative = fs::path("visualization") / "static";
+
+  for (const auto& base : {executableDir, executableDir.parent_path()}) {
+    std::error_code ec;
+    if (!base.empty() &&
+        fs::is_regular_file(base / relative / "index.html", ec)) {
+      return (base / relative).string();
+    }
+  }
+  return relative.string();
+}
+
 // ============================================================================
 // RestAPIServer Implementation (Simplified)
 // ============================================================================
@@ -2083,6 +2097,17 @@ bool VisualizationServer::initialize() {
     spdlog::info("Visualization server initialized successfully");
     spdlog::info("WebSocket server on port {}", m_config.webSocketPort);
     spdlog::info("REST API server on port {}", m_config.restApiPort);
+
+    std::error_code ec;
+    const std::filesystem::path staticRoot =
+        std::filesystem::absolute(m_config.staticFilesPath, ec);
+    if (std::filesystem::is_regular_file(staticRoot / "index.html", ec)) {
+      spdlog::info("Serving dashboard files from {}", staticRoot.string());
+    } else {
+      spdlog::warn("No dashboard found in {}: the page will answer 404. Pass "
+                   "its directory with --static-dir.",
+                   staticRoot.string());
+    }
 
     return true;
 

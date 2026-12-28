@@ -8,28 +8,20 @@ PinnacleMM includes a robust real-time visualization system built on Boost.Beast
 
 ## Quick Testing
 
-### 1. Test Dashboard
+### 1. Dashboard
 
-The easiest way to test WebSocket connectivity is using the built-in test dashboard:
+The easiest way to test WebSocket connectivity is the dashboard itself, served by the REST API port:
 
 ```bash
 # Start PinnacleMM with visualization
 cd build
-# --viz-allowed-origins null lets a page opened from file:// connect (testing
-# only; leave it out otherwise)
-./pinnaclemm --mode simulation --enable-ml --enable-visualization --viz-ws-port 8089 --viz-api-port 8090 --viz-allowed-origins null
+./pinnaclemm --mode simulation --enable-ml --enable-visualization
 
-# Open test dashboard in browser
-open test_dashboard.html
-# or manually: file:///path/to/PinnacleMM/build/test_dashboard.html
+# Open the dashboard in a browser
+open http://localhost:8081/
 ```
 
-The test dashboard provides:
-- Real-time connection status
-- Message history with timestamps
-- Automatic subscription to performance data
-- Connection/disconnection controls
-- Error logging and diagnostics
+The page connects to WebSocket port 8080. If you start the server with another `--viz-ws-port`, enter that address in the connection settings.
 
 ### 2. Command Line Testing
 
@@ -211,13 +203,6 @@ If you experience slow updates or high latency:
 - Coinbase-specific indicators
 - "LIVE TRADING" status indicators
 - Real-time market data integration
-
-### 3. Test Dashboard (`build/test_dashboard.html`)
-- Minimal interface for connection testing
-- Real-time connection status
-- Message logging
-- Connection diagnostics
-- Useful for troubleshooting
 
 ## Technical Architecture
 
