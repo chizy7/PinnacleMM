@@ -1,3 +1,14 @@
+## [1.9.3](https://github.com/chizy7/PinnacleMM/compare/v1.9.2...v1.9.3) (2026-12-28)
+
+
+### Bug Fixes
+
+* **analytics:** stop the endless recursion in the impact prediction ([#142](https://github.com/chizy7/PinnacleMM/issues/142)) ([dc9b58a](https://github.com/chizy7/PinnacleMM/commit/dc9b58a824eacdd2907d1f8fe339f19598e7525a))
+* handle zero depth in both order book implementations ([#139](https://github.com/chizy7/PinnacleMM/issues/139)) ([a429ae4](https://github.com/chizy7/PinnacleMM/commit/a429ae4286e81499100ce8afae8ddd0ef2a7c2b4))
+* **strategy:** forget canceled orders in the basic market maker ([#141](https://github.com/chizy7/PinnacleMM/issues/141)) ([95304c4](https://github.com/chizy7/PinnacleMM/commit/95304c4324890bae07684e3c1b1291f313402ac8))
+* **strategy:** stop the self-deadlocks in the rl adapter and the ml market maker ([#143](https://github.com/chizy7/PinnacleMM/issues/143)) ([35aa1b6](https://github.com/chizy7/PinnacleMM/commit/35aa1b663f0af57ae344698c6f231c0e1d95a1ad))
+* tolerate rounding when an order is filled ([#145](https://github.com/chizy7/PinnacleMM/issues/145)) ([0e9cc0a](https://github.com/chizy7/PinnacleMM/commit/0e9cc0acd0aeed086654d041e49eb543b9ac22bd)), closes [#96](https://github.com/chizy7/PinnacleMM/issues/96)
+
 ## [1.9.2](https://github.com/chizy7/PinnacleMM/compare/v1.9.1...v1.9.2) (2026-12-21)
 
 
