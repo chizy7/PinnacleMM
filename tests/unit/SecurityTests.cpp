@@ -478,6 +478,21 @@ TEST_F(SecureConfigTest, SetupAcceptsAnOlderWeakPassword) {
   EXPECT_EQ(config.getValue("k").value_or(""), "v");
 }
 
+TEST_F(SecureConfigTest, ScriptedSetupSendsANewPasswordOnce) {
+  auto open = [&](const std::string& answer) {
+    pinnacle::utils::SecureConfig config;
+    std::string password, error;
+    PromptScript script({answer});
+    const bool opened = pinnacle::utils::openCredentialStore(
+        path, script.prompt(), config, password, error, false);
+    EXPECT_EQ(script.asked(), 1u);
+    return opened;
+  };
+  EXPECT_TRUE(open(kPassword));
+  EXPECT_FALSE(open("test123")); // Still has to be strong
+  EXPECT_FALSE(open(""));
+}
+
 TEST_F(SecureConfigTest, NewStoreAsksForThePasswordTwice) {
   auto open = [&](std::vector<std::string> answers, size_t expectedPrompts) {
     PromptScript script(std::move(answers));

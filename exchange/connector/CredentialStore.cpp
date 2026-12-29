@@ -13,7 +13,7 @@ bool credentialStoreExists(const std::string& path) {
 
 bool openCredentialStore(const std::string& path, const PasswordPrompt& prompt,
                          SecureConfig& config, std::string& masterPassword,
-                         std::string& error) {
+                         std::string& error, bool repeatNew) {
   auto fail = [&](const std::string& reason) {
     SecureConfig::secureWipe(masterPassword);
     error = reason;
@@ -52,6 +52,10 @@ bool openCredentialStore(const std::string& path, const PasswordPrompt& prompt,
   const auto check = InputValidator::validatePassword(masterPassword);
   if (!check.valid) {
     return fail(check.errorMessage);
+  }
+
+  if (!repeatNew) {
+    return true;
   }
 
   // A typing error here would encrypt the store with an unknown password

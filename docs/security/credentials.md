@@ -70,7 +70,7 @@ Stores written before the authenticated format (no `version` field: AES-256-CBC,
 When setting up API credentials for the first time:
 
 1. Run PinnacleMM with the `--setup-credentials` flag
-2. Create a master password when prompted, and repeat it
+2. Create a master password when prompted, and repeat it (a script that pipes the password in sends it once)
 3. Enter your exchange API credentials
 4. Credentials are encrypted and saved to the configuration directory
 

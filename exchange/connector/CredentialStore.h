@@ -23,18 +23,19 @@ bool credentialStoreExists(const std::string& path);
  *
  * An existing store is loaded with the entered password, so that saving it
  * again keeps every entry that was not changed. For a new store the password
- * must be strong and is asked for twice. Nothing is written to disk.
+ * must be strong. Nothing is written to disk.
  *
  * @param path Path of the encrypted store
  * @param prompt Asks for a password
  * @param config Receives the entries of an existing store
  * @param masterPassword Receives the password to save the store with
  * @param error Receives the reason if the store cannot be opened
+ * @param repeatNew Ask for a new password twice, to catch typing errors
  * @return true if the store can be changed and saved
  */
 bool openCredentialStore(const std::string& path, const PasswordPrompt& prompt,
                          SecureConfig& config, std::string& masterPassword,
-                         std::string& error);
+                         std::string& error, bool repeatNew = true);
 
 } // namespace utils
 } // namespace pinnacle

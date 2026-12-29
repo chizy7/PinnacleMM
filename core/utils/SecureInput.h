@@ -26,6 +26,11 @@ public:
    */
   static void clearSensitiveString(std::string& sensitive);
 
+  /**
+   * @brief Whether a person types the input, and not a pipe or a file
+   */
+  static bool isInteractive();
+
 private:
   /**
    * @brief Platform-specific secure password reading

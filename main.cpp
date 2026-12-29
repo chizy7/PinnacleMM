@@ -82,7 +82,8 @@ int setupCredentials() {
   std::string openError;
   if (!pinnacle::utils::openCredentialStore(
           secureConfigPath, pinnacle::utils::SecureInput::readPassword,
-          secureConfig, masterPassword, openError)) {
+          secureConfig, masterPassword, openError,
+          pinnacle::utils::SecureInput::isInteractive())) {
     std::cerr << "Error: " << openError << std::endl;
     return 1;
   }
