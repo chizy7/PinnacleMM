@@ -224,6 +224,7 @@ set(EXCHANGE_SOURCES
     exchange/simulator/ExchangeSimulator.cpp
     exchange/simulator/MarketDataFeed.cpp
     exchange/connector/SecureConfig.cpp
+    exchange/connector/CredentialStore.cpp
     exchange/connector/WebSocketMarketDataFeed.cpp
     exchange/connector/ExchangeConnectorFactory.cpp
     # FIX Protocol support (core implementation ready, API compatibility

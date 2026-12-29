@@ -554,7 +554,7 @@ Planned improvements to the exchange connector system:
    - Run with `--verbose` to see detailed WebSocket messages
 
 3. **Authentication Issues**
-   - Run `./pinnaclemm --setup-credentials` to reset credentials with secure input
+   - Run `./pinnaclemm --setup-credentials` to replace the credentials of an exchange with secure input
    - Check master password is correct (secure input with terminal masking)
    - For Coinbase ticker data: No authentication required
    - For advanced features: Verify API key permissions include market data access
@@ -567,6 +567,7 @@ Planned improvements to the exchange connector system:
    - **Authentication failures**: Check master password and credential integrity
 
 5. **Live Data Issues**
-   - **"Failed to load secure config"**: Run setup-credentials first with secure input
+   - **"No credential store"**: Run setup-credentials first with secure input
+   - **"Failed to load secure config"**: Check the master password
    - **Empty order book**: Normal for ticker-only data; full order book requires authentication
    - **WebSocket disconnections**: Automatic reconnection implemented with security checks, monitor audit logs

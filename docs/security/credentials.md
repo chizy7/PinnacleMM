@@ -70,7 +70,7 @@ Stores written before the authenticated format (no `version` field: AES-256-CBC,
 When setting up API credentials for the first time:
 
 1. Run PinnacleMM with the `--setup-credentials` flag
-2. Create a master password when prompted
+2. Create a master password when prompted, and repeat it
 3. Enter your exchange API credentials
 4. Credentials are encrypted and saved to the configuration directory
 
@@ -81,7 +81,8 @@ $ ./pinnaclemm --setup-credentials
 
 === PinnacleMM API Credential Setup ===
 
-Enter master password (used to encrypt all API credentials):
+Create a master password (used to encrypt all API credentials):
+Repeat the master password:
 
 --- coinbase Configuration ---
 Configure coinbase credentials? (y/n): y
@@ -95,11 +96,15 @@ Enter Passphrase (required for coinbase):
 
 Secrets are not echoed. API keys containing whitespace or control characters are rejected rather than stored.
 
-> **Note:** setup writes a new store. Credentials for exchanges you skip are not carried over from an existing store.
+### Changing Stored Credentials
+
+Run `--setup-credentials` again to add an exchange or to replace its credentials. Setup asks for the master password of the existing store and keeps the credentials of every exchange you skip. With a wrong password it stops and leaves the file as it is.
+
+To start over with a new master password, move `config/secure_config.json` away first and enter all credentials again.
 
 ### Using Stored Credentials
 
-When running PinnacleMM in live mode, you'll be prompted for your master password:
+When running PinnacleMM in live mode, you'll be prompted for your master password. Live mode never creates a store: if there is none, it stops and asks you to run `--setup-credentials` first.
 
 ```bash
 $ ./pinnaclemm --mode live --exchange coinbase --symbol BTC-USD

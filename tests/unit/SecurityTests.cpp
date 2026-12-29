@@ -1,5 +1,6 @@
 #include "../../core/utils/InputValidator.h"
 #include "../../core/utils/RateLimiter.h"
+#include "../../exchange/connector/CredentialStore.h"
 #include "../../exchange/connector/ExchangeConnectorFactory.h"
 #include "../../exchange/connector/SecureConfig.h"
 
@@ -385,6 +386,115 @@ TEST_F(SecureConfigTest, FactoryRejectsWrongPasswordWithoutTouchingStore) {
   pinnacle::exchange::ExchangeConnectorFactory factory;
   EXPECT_FALSE(factory.initialize(dir.string(), "Not-The-Password-1"));
   EXPECT_EQ(readJson(path).dump(), before);
+}
+
+TEST_F(SecureConfigTest, FactoryDoesNotCreateAStore) {
+  pinnacle::exchange::ExchangeConnectorFactory factory;
+  EXPECT_FALSE(factory.initialize(dir.string(), kPassword));
+  EXPECT_FALSE(boost::filesystem::exists(path));
+
+  // A missing directory isn't created either
+  const auto missing = dir / "missing";
+  EXPECT_FALSE(factory.initialize(missing.string(), kPassword));
+  EXPECT_FALSE(boost::filesystem::exists(missing));
+}
+
+// Answers the password prompts with the given values, in order
+class PromptScript {
+public:
+  explicit PromptScript(std::vector<std::string> answers)
+      : m_answers(std::move(answers)) {}
+
+  pinnacle::utils::PasswordPrompt prompt() {
+    return [this](const std::string&) {
+      return m_asked < m_answers.size() ? m_answers[m_asked++] : std::string();
+    };
+  }
+
+  size_t asked() const { return m_asked; }
+
+private:
+  std::vector<std::string> m_answers;
+  size_t m_asked{0};
+};
+
+TEST_F(SecureConfigTest, SetupKeepsTheOtherExchanges) {
+  {
+    SecureConfig config;
+    pinnacle::utils::ApiCredentials credentials(config);
+    credentials.setCredentials("coinbase", "cb-key", "cb-secret", "cb-pass");
+    credentials.setCredentials("kraken", "old-key", "old-secret");
+    ASSERT_TRUE(config.saveToFile(path, kPassword));
+  }
+
+  PromptScript script({kPassword});
+  SecureConfig config;
+  std::string password, error;
+  ASSERT_TRUE(pinnacle::utils::openCredentialStore(path, script.prompt(),
+                                                   config, password, error))
+      << error;
+  EXPECT_EQ(script.asked(), 1u);
+  EXPECT_EQ(password, kPassword);
+  pinnacle::utils::ApiCredentials(config).setCredentials("kraken", "new-key",
+                                                         "new-secret");
+  ASSERT_TRUE(config.saveToFile(path, password));
+
+  SecureConfig loaded;
+  ASSERT_TRUE(loaded.loadFromFile(path, kPassword));
+  pinnacle::utils::ApiCredentials credentials(loaded);
+  EXPECT_EQ(credentials.getApiKey("coinbase").value_or(""), "cb-key");
+  EXPECT_EQ(credentials.getApiSecret("coinbase").value_or(""), "cb-secret");
+  EXPECT_EQ(credentials.getPassphrase("coinbase").value_or(""), "cb-pass");
+  EXPECT_EQ(credentials.getApiKey("kraken").value_or(""), "new-key");
+}
+
+TEST_F(SecureConfigTest, SetupRefusesAWrongPassword) {
+  SecureConfig stored;
+  stored.setValue("k", "v");
+  ASSERT_TRUE(stored.saveToFile(path, kPassword));
+  const std::string before = readJson(path).dump();
+
+  for (const std::string& wrong :
+       {std::string("Not-The-Password-1"), std::string()}) {
+    PromptScript script({wrong});
+    SecureConfig config;
+    std::string password, error;
+    EXPECT_FALSE(pinnacle::utils::openCredentialStore(path, script.prompt(),
+                                                      config, password, error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_TRUE(password.empty());
+  }
+  EXPECT_EQ(readJson(path).dump(), before);
+}
+
+TEST_F(SecureConfigTest, SetupAcceptsAnOlderWeakPassword) {
+  // The rules for new passwords must not lock anybody out of their store
+  writeLegacyStore(path, R"({"k":"v"})", "weak", true);
+  PromptScript script({"weak"});
+  SecureConfig config;
+  std::string password, error;
+  EXPECT_TRUE(pinnacle::utils::openCredentialStore(path, script.prompt(),
+                                                   config, password, error));
+  EXPECT_EQ(config.getValue("k").value_or(""), "v");
+}
+
+TEST_F(SecureConfigTest, NewStoreAsksForThePasswordTwice) {
+  auto open = [&](std::vector<std::string> answers, size_t expectedPrompts) {
+    PromptScript script(std::move(answers));
+    SecureConfig config;
+    std::string password, error;
+    const bool opened = pinnacle::utils::openCredentialStore(
+        path, script.prompt(), config, password, error);
+    EXPECT_EQ(script.asked(), expectedPrompts);
+    EXPECT_EQ(password, opened ? kPassword : std::string());
+    EXPECT_EQ(error.empty(), opened);
+    return opened;
+  };
+  EXPECT_TRUE(open({kPassword, kPassword}, 2));
+  EXPECT_FALSE(open({kPassword, std::string(kPassword) + "x"}, 2));
+  EXPECT_FALSE(open({"weak", "weak"}, 1));
+  EXPECT_FALSE(open({""}, 1));
+  EXPECT_FALSE(boost::filesystem::exists(path));
 }
 
 TEST(SecureWipe, ClearsString) {
