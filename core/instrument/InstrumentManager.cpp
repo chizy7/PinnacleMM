@@ -67,6 +67,7 @@ bool InstrumentManager::addInstrument(const InstrumentConfig& config,
   if (mode != "live") {
     ctx->simulator =
         std::make_shared<exchange::ExchangeSimulator>(ctx->orderBook);
+    ctx->simulator->configure(config.simulator);
   }
 
   m_instruments.emplace(config.symbol, std::move(ctx));

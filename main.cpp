@@ -381,8 +381,10 @@ int main(int argc, char* argv[]) {
       configFile = pinnacle::risk::resolveFromProjectRoot(configFile);
     }
     pinnacle::risk::RiskConfig riskConfig;
+    pinnacle::exchange::SimulatorConfig simulatorConfig;
     try {
       riskConfig = pinnacle::risk::loadRiskConfigFile(configFile);
+      simulatorConfig = pinnacle::exchange::loadSimulatorConfigFile(configFile);
     } catch (const std::exception& e) {
       spdlog::error("{}. Pass a valid file with --config.", e.what());
       return 1;
@@ -530,6 +532,7 @@ int main(int argc, char* argv[]) {
         instCfg.symbol = sym;
         instCfg.useLockFree = useLockFree;
         instCfg.enableML = enableML;
+        instCfg.simulator = simulatorConfig;
         instrumentManager.addInstrument(instCfg, mode);
       }
 
@@ -927,6 +930,7 @@ int main(int argc, char* argv[]) {
     } else {
       simulator =
           std::make_shared<pinnacle::exchange::ExchangeSimulator>(orderBook);
+      simulator->configure(simulatorConfig);
       simulator->start();
       spdlog::info("Exchange simulator started");
     }

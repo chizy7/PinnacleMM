@@ -72,9 +72,12 @@ public:
   bool cancelOrder(const std::string& orderId);
   bool executeOrder(const std::string& orderId, double quantity);
 
-  // Market order execution
+  // Market order execution. fillPrices (optional) receives the price of each
+  // fill, in the same order as fills: an order that was filled completely is no
+  // longer in the book, so its price cannot be looked up afterwards.
   double executeMarketOrder(OrderSide side, double quantity,
-                            std::vector<std::pair<std::string, double>>& fills);
+                            std::vector<std::pair<std::string, double>>& fills,
+                            std::vector<double>* fillPrices = nullptr);
 
   // Order book queries
   std::shared_ptr<Order> getOrder(const std::string& orderId) const;

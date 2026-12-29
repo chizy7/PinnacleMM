@@ -545,6 +545,12 @@ if(BUILD_TESTS)
     Threads::Threads)
   add_test(NAME InstrumentManagerTests COMMAND instrument_manager_tests)
 
+  # Exchange Simulator tests
+  add_executable(exchange_simulator_tests tests/unit/ExchangeSimulatorTests.cpp)
+  target_link_libraries(exchange_simulator_tests core exchange GTest::gtest_main
+                        GTest::gtest Threads::Threads)
+  add_test(NAME ExchangeSimulatorTests COMMAND exchange_simulator_tests)
+
   # Arbitrage Detector tests
   add_executable(arbitrage_detector_tests tests/unit/ArbitrageDetectorTests.cpp)
   target_link_libraries(arbitrage_detector_tests core strategy

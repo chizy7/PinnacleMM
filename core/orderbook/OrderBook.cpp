@@ -245,9 +245,13 @@ bool OrderBook::executeOrder(const std::string& orderId, double quantity) {
 
 double OrderBook::executeMarketOrder(
     OrderSide side, double quantity,
-    std::vector<std::pair<std::string, double>>& fills) {
+    std::vector<std::pair<std::string, double>>& fills,
+    std::vector<double>* fillPrices) {
   // Clear the fills vector
   fills.clear();
+  if (fillPrices) {
+    fillPrices->clear();
+  }
 
   // Validate quantity
   if (quantity <= 0) {
@@ -281,6 +285,9 @@ double OrderBook::executeMarketOrder(
         if (order->fill(fillQuantity, timestamp)) {
           // Record the fill
           fills.emplace_back(order->getOrderId(), fillQuantity);
+          if (fillPrices) {
+            fillPrices->push_back(order->getPrice());
+          }
 
           // Update remaining quantity
           remainingQuantity -= fillQuantity;
@@ -331,6 +338,9 @@ double OrderBook::executeMarketOrder(
         if (order->fill(fillQuantity, timestamp)) {
           // Record the fill
           fills.emplace_back(order->getOrderId(), fillQuantity);
+          if (fillPrices) {
+            fillPrices->push_back(order->getPrice());
+          }
 
           // Update remaining quantity
           remainingQuantity -= fillQuantity;
