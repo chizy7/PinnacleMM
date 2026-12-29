@@ -33,6 +33,12 @@
         "volatility": 0.2,
         "drift": 0.0,
         "tickSize": 0.01,
+        "defaultStartPrice": 10000.0,
+        "startPrices": {
+          "BTC-USD": 10000.0,
+          "ETH-USD": 3000.0,
+          "SOL-USD": 150.0
+        },
         "participants": [
           {"type": "taker", "frequency": 10.0, "volumeRatio": 0.3},
           {"type": "maker", "frequency": 20.0, "volumeRatio": 0.4},

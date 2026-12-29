@@ -67,7 +67,7 @@ jobs:
         ./web_server_tests
         # These suites use several threads and once hung on a mutex, so each has
         # a time limit
-        ctest --output-on-failure --timeout 120 -R '^(RLParameterAdapterTests|MLEnhancedMarketMakerTests)$'
+        ctest --output-on-failure --timeout 120 -R '^(RLParameterAdapterTests|MLEnhancedMarketMakerTests|ExchangeSimulatorTests)$'
 
     - name: Run Performance Benchmarks (Release only)
       if: matrix.build_type == 'Release'

@@ -2,6 +2,7 @@
 #include "../../core/utils/TimeUtils.h"
 
 #include <algorithm>
+#include <cmath>
 #include <iomanip>
 #include <iostream>
 #include <random>
@@ -10,26 +11,57 @@
 namespace pinnacle {
 namespace exchange {
 
-ExchangeSimulator::ExchangeSimulator(std::shared_ptr<OrderBook> orderBook)
-    : m_orderBook(orderBook), m_rng(std::random_device()()),
-      m_priceDistribution(0.0, 1.0) {
+namespace {
 
-  // Initialize market price
+// Orders of the simulator carry this prefix, so that it never cancels an order
+// that somebody else placed in the shared book
+const std::string kOrderIdPrefix = "sim-";
+
+// Standard deviation of a price step at full volatility, as a share of the
+// price. The default volatility of 0.2 gives 0.1%.
+constexpr double kStepAtFullVolatility = 0.005;
+// Price step per unit of drift, as a share of the price
+constexpr double kStepPerDrift = 0.00002;
+
+// The first orders in an empty book
+constexpr int kSeedLevels = 5;
+constexpr double kSeedSpacing = 0.0005; // as a share of the price
+constexpr double kSeedQuantity = 1.0;
+
+} // namespace
+
+ExchangeSimulator::ExchangeSimulator(std::shared_ptr<OrderBook> orderBook)
+    : m_orderBook(orderBook), m_priceRng(std::random_device()()),
+      m_participantRng(std::random_device()()), m_priceDistribution(0.0, 1.0) {
+  configure(SimulatorConfig{});
+}
+
+bool ExchangeSimulator::configure(const SimulatorConfig& config) {
+  if (m_isRunning.load(std::memory_order_acquire)) {
+    return false;
+  }
+  config.validate();
+
+  m_volatility = config.volatility;
+  m_drift = config.drift;
+  m_tickSize = config.tickSize;
+
+  // The start price only matters until the book has a price of its own
   if (m_orderBook) {
-    double midPrice = m_orderBook->getMidPrice();
-    if (midPrice > 0) {
-      m_lastPrice = midPrice;
-    }
+    const double midPrice = m_orderBook->getMidPrice();
+    m_lastPrice = midPrice > 0 ? midPrice
+                               : config.startPriceFor(m_orderBook->getSymbol());
   }
 
-  // Add some default market participants
-  addMarketParticipant("taker", 10.0,
-                       0.3); // 10 trades per minute, 30% of volume
-  addMarketParticipant("maker", 20.0,
-                       0.4); // 20 trades per minute, 40% of volume
-  addMarketParticipant("noise", 5.0, 0.1); // 5 trades per minute, 10% of volume
-  addMarketParticipant("arbitrageur", 2.0,
-                       0.2); // 2 trades per minute, 20% of volume
+  {
+    std::lock_guard<std::mutex> lock(m_participantsMutex);
+    m_participants.clear();
+  }
+  for (const auto& participant : config.participants) {
+    addMarketParticipant(participant.type, participant.frequency,
+                         participant.volumeRatio);
+  }
+  return true;
 }
 
 ExchangeSimulator::~ExchangeSimulator() {
@@ -45,6 +77,8 @@ bool ExchangeSimulator::start() {
 
   // Reset stop flag
   m_shouldStop.store(false, std::memory_order_release);
+
+  seedOrderBook();
 
   // Start threads
   m_mainThread = std::thread(&ExchangeSimulator::mainLoop, this);
@@ -83,10 +117,12 @@ bool ExchangeSimulator::stop() {
   // Stop market data feed
   if (m_marketDataFeed && m_marketDataFeed->isRunning()) {
     m_marketDataFeed->stop();
+  }
 
-    if (m_marketDataThread.joinable()) {
-      m_marketDataThread.join();
-    }
+  // Join the thread even if the feed was already stopped: destroying a joinable
+  // thread ends the program
+  if (m_marketDataThread.joinable()) {
+    m_marketDataThread.join();
   }
 
   // Mark as stopped
@@ -122,12 +158,12 @@ void ExchangeSimulator::addMarketParticipant(const std::string& type,
   // Configure activity distribution (exponential with mean = 1/frequency
   // minutes)
   participant.activityDistribution =
-      std::exponential_distribution<double>(frequency / 60.0);
+      std::exponential_distribution<double>(participant.frequency / 60.0);
 
   // Set initial activity time
   participant.nextActivityTime =
       utils::TimeUtils::getCurrentSeconds() +
-      static_cast<uint64_t>(participant.activityDistribution(m_rng));
+      static_cast<uint64_t>(participant.activityDistribution(m_participantRng));
 
   // Add to participants list
   m_participants.push_back(participant);
@@ -186,8 +222,8 @@ void ExchangeSimulator::participantLoop() {
   while (!m_shouldStop.load(std::memory_order_acquire)) {
     uint64_t currentTime = utils::TimeUtils::getCurrentSeconds();
 
-    // Lock for thread safety
-    std::lock_guard<std::mutex> lock(m_participantsMutex);
+    // Lock for thread safety, but not while sleeping
+    std::unique_lock<std::mutex> lock(m_participantsMutex);
 
     // Check each participant
     for (auto& participant : m_participants) {
@@ -196,18 +232,18 @@ void ExchangeSimulator::participantLoop() {
         // Perform activity based on participant type
         if (participant.type == "taker") {
           // Takers submit market orders
-          double quantity =
-              0.01 + (0.1 * participant.volumeRatio * (m_rng() % 10) / 10.0);
+          double quantity = 0.01 + (0.1 * participant.volumeRatio *
+                                    (m_participantRng() % 10) / 10.0);
           OrderSide side =
-              (m_rng() % 2 == 0) ? OrderSide::BUY : OrderSide::SELL;
+              (m_participantRng() % 2 == 0) ? OrderSide::BUY : OrderSide::SELL;
           simulateMarketOrder(side, quantity);
         } else if (participant.type == "maker") {
           // Makers submit limit orders
-          double quantity =
-              0.01 + (0.2 * participant.volumeRatio * (m_rng() % 10) / 10.0);
+          double quantity = 0.01 + (0.2 * participant.volumeRatio *
+                                    (m_participantRng() % 10) / 10.0);
           OrderSide side =
-              (m_rng() % 2 == 0) ? OrderSide::BUY : OrderSide::SELL;
-          double priceOffset = m_tickSize * (1 + m_rng() % 5);
+              (m_participantRng() % 2 == 0) ? OrderSide::BUY : OrderSide::SELL;
+          double priceOffset = m_tickSize * (1 + m_participantRng() % 5);
           double price;
 
           if (side == OrderSide::BUY) {
@@ -225,23 +261,23 @@ void ExchangeSimulator::participantLoop() {
           if (std::abs(imbalance) > 0.3) {
             // Trade against the imbalance
             OrderSide side = (imbalance > 0) ? OrderSide::SELL : OrderSide::BUY;
-            double quantity =
-                0.05 + (0.2 * participant.volumeRatio * (m_rng() % 10) / 10.0);
+            double quantity = 0.05 + (0.2 * participant.volumeRatio *
+                                      (m_participantRng() % 10) / 10.0);
             simulateMarketOrder(side, quantity);
           }
         } else if (participant.type == "noise") {
           // Noise traders randomly cancel orders or submit small orders
-          if (m_rng() % 3 == 0) {
+          if (m_participantRng() % 3 == 0) {
             simulateOrderCancellation();
           } else {
-            double quantity = 0.001 + (0.01 * (m_rng() % 10) / 10.0);
-            OrderSide side =
-                (m_rng() % 2 == 0) ? OrderSide::BUY : OrderSide::SELL;
+            double quantity = 0.001 + (0.01 * (m_participantRng() % 10) / 10.0);
+            OrderSide side = (m_participantRng() % 2 == 0) ? OrderSide::BUY
+                                                           : OrderSide::SELL;
 
-            if (m_rng() % 2 == 0) {
+            if (m_participantRng() % 2 == 0) {
               simulateMarketOrder(side, quantity);
             } else {
-              double priceOffset = m_tickSize * (1 + m_rng() % 10);
+              double priceOffset = m_tickSize * (1 + m_participantRng() % 10);
               double price;
 
               if (side == OrderSide::BUY) {
@@ -258,12 +294,33 @@ void ExchangeSimulator::participantLoop() {
         // Schedule next activity
         participant.nextActivityTime =
             currentTime +
-            static_cast<uint64_t>(participant.activityDistribution(m_rng));
+            static_cast<uint64_t>(
+                participant.activityDistribution(m_participantRng));
       }
     }
+    lock.unlock();
 
     // Sleep for a short interval
     utils::TimeUtils::sleepForMillis(100);
+  }
+}
+
+void ExchangeSimulator::seedOrderBook() {
+  if (!m_orderBook || m_orderBook->getOrderCount() > 0) {
+    return;
+  }
+
+  const double startPrice = m_lastPrice;
+  const double tickSize = m_tickSize;
+  const double spacing = std::max(tickSize, startPrice * kSeedSpacing);
+  for (int level = 1; level <= kSeedLevels; ++level) {
+    const double bid = roundToTickSize(startPrice - level * spacing);
+    if (bid > 0.0) {
+      simulateLimitOrder(OrderSide::BUY, bid, kSeedQuantity);
+    }
+    simulateLimitOrder(OrderSide::SELL,
+                       roundToTickSize(startPrice + level * spacing),
+                       kSeedQuantity);
   }
 }
 
@@ -274,8 +331,9 @@ void ExchangeSimulator::simulateMarketOrder(OrderSide side, double quantity) {
 
   // Execute market order
   std::vector<std::pair<std::string, double>> fills;
+  std::vector<double> fillPrices;
   double executedQuantity =
-      m_orderBook->executeMarketOrder(side, quantity, fills);
+      m_orderBook->executeMarketOrder(side, quantity, fills, &fillPrices);
 
   // Update last price if there was a fill
   if (!fills.empty() && executedQuantity > 0) {
@@ -283,26 +341,21 @@ void ExchangeSimulator::simulateMarketOrder(OrderSide side, double quantity) {
     double volumeWeightedPrice = 0.0;
     double totalVolume = 0.0;
 
-    for (const auto& fill : fills) {
-      const std::string& orderId = fill.first;
-      double fillQuantity = fill.second;
-
-      auto order = m_orderBook->getOrder(orderId);
-      if (order) {
-        volumeWeightedPrice += order->getPrice() * fillQuantity;
-        totalVolume += fillQuantity;
-      }
+    for (size_t i = 0; i < fills.size(); ++i) {
+      volumeWeightedPrice += fillPrices[i] * fills[i].second;
+      totalVolume += fills[i].second;
     }
 
     if (totalVolume > 0) {
-      m_lastPrice = volumeWeightedPrice / totalVolume;
+      volumeWeightedPrice /= totalVolume;
+      m_lastPrice = volumeWeightedPrice;
     }
 
     // Publish market update if market data feed is available
     if (m_marketDataFeed) {
       MarketUpdate update;
       update.symbol = m_orderBook->getSymbol();
-      update.price = m_lastPrice;
+      update.price = volumeWeightedPrice;
       update.volume = executedQuantity;
       update.timestamp = utils::TimeUtils::getCurrentNanos();
       update.isBuy = (side == OrderSide::BUY);
@@ -340,26 +393,32 @@ void ExchangeSimulator::simulateOrderCancellation() {
     return;
   }
 
-  // Combine bids and asks
+  // Combine bids and asks. Only orders of the simulator: the book also holds
+  // the quotes of the strategy.
   std::vector<std::string> orderIds;
+  auto addSimulatedOrder = [&orderIds](const std::shared_ptr<Order>& order) {
+    if (order->getOrderId().rfind(kOrderIdPrefix, 0) == 0) {
+      orderIds.push_back(order->getOrderId());
+    }
+  };
 
   // Add bid orders
   for (const auto& level : snapshot->getBids()) {
     for (const auto& order : level.orders) {
-      orderIds.push_back(order->getOrderId());
+      addSimulatedOrder(order);
     }
   }
 
   // Add ask orders
   for (const auto& level : snapshot->getAsks()) {
     for (const auto& order : level.orders) {
-      orderIds.push_back(order->getOrderId());
+      addSimulatedOrder(order);
     }
   }
 
   // Select random order to cancel
   if (!orderIds.empty()) {
-    size_t index = m_rng() % orderIds.size();
+    size_t index = m_participantRng() % orderIds.size();
     m_orderBook->cancelOrder(orderIds[index]);
   }
 }
@@ -375,33 +434,33 @@ void ExchangeSimulator::updateMarketPrice() {
   }
 
   // Generate price change
-  double priceChange = generateRandomPrice();
+  double priceChange = generatePriceChange(currentPrice);
 
-  // Apply price change
-  m_lastPrice = roundToTickSize(currentPrice + priceChange);
-
-  // Ensure price is positive
-  m_lastPrice = std::max(m_tickSize, m_lastPrice);
+  // Apply price change and ensure the price is positive
+  m_lastPrice =
+      std::max(m_tickSize.load(), roundToTickSize(currentPrice + priceChange));
 }
 
-double ExchangeSimulator::generateRandomPrice() {
-  // Generate random price movement
-  double noise = m_priceDistribution(m_rng);
-  double drift = m_drift * m_volatility * 0.1;
+double ExchangeSimulator::generatePriceChange(double currentPrice) {
+  // The volatility scales the random part and the drift moves the price
+  // independently of it
+  const double noise =
+      m_priceDistribution(m_priceRng) * m_volatility * kStepAtFullVolatility;
+  const double drift = m_drift * kStepPerDrift;
 
-  // Scale based on current price and volatility
-  return m_lastPrice * (noise + drift) * 0.001;
+  return currentPrice * (noise + drift);
 }
 
 double ExchangeSimulator::roundToTickSize(double price) const {
-  return std::round(price / m_tickSize) * m_tickSize;
+  const double tickSize = m_tickSize;
+  return std::round(price / tickSize) * tickSize;
 }
 
 std::string ExchangeSimulator::generateOrderId() {
   // Generate a unique order ID
   std::ostringstream oss;
-  oss << "sim-" << utils::TimeUtils::getCurrentNanos() << "-"
-      << (m_rng() % 1000);
+  oss << kOrderIdPrefix << utils::TimeUtils::getCurrentNanos() << "-"
+      << m_nextOrderNumber.fetch_add(1, std::memory_order_relaxed);
   return oss.str();
 }
 

@@ -220,12 +220,31 @@ public:
 
     // Configuration
     void setMarketDataFeed(std::shared_ptr<MarketDataFeed> marketDataFeed);
+    bool configure(const SimulatorConfig& config); // false while running
     void setVolatility(double volatility);
     void setDrift(double drift);
     void setTickSize(double tickSize);
     void addMarketParticipant(const std::string& type, double frequency, double volumeRatio);
+
+    double getLastPrice() const;
 };
 ```
+
+The program reads the parameters from `exchange.simulator` in the file given with
+`--config` (default `config/default_config.json`). Missing keys keep their default, and a
+value that cannot be used stops the program at startup.
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `volatility` | 0.2 | 0.0 to 1.0. Scales the random price steps: 0.2 gives steps of about 0.1% of the price, 0.0 none |
+| `drift` | 0.0 | -1.0 to 1.0. Moves the price in one direction, independently of the volatility |
+| `tickSize` | 0.01 | Smallest price step |
+| `defaultStartPrice` | 10000.0 | Price a symbol starts at while its order book is empty |
+| `startPrices` | none | Start price per symbol, for example `{"ETH-USD": 3000.0}` |
+| `participants` | 4 participants | `type` (`taker`, `maker`, `arbitrageur` or `noise`), `frequency` (actions per minute) and `volumeRatio` |
+
+`start()` puts a few orders on both sides of an empty order book, so that the first market
+orders have something to trade against. The simulator only ever cancels its own orders.
 
 ### MarketDataFeed
 

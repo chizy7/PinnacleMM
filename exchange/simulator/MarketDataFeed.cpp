@@ -168,18 +168,28 @@ void SimulatedMarketDataFeed::generateSimulatedData() {
   uint64_t timestamp = utils::TimeUtils::getCurrentNanos();
 
   // Random number generation
-  static std::mt19937 rng(std::random_device{}());
-  static std::uniform_real_distribution<double> priceDist(-0.1, 0.1);
-  static std::uniform_real_distribution<double> volumeDist(0.01, 1.0);
-  static std::bernoulli_distribution sideDist(0.5);
+  // Every feed generates on its own thread, so nothing here may be shared
+  thread_local std::mt19937 rng(std::random_device{}());
+  std::uniform_real_distribution<double> priceDist(-0.1, 0.1);
+  std::uniform_real_distribution<double> volumeDist(0.01, 1.0);
+  std::bernoulli_distribution sideDist(0.5);
 
-  // Acquire lock for callback access
-  std::lock_guard<std::mutex> lock(m_callbacksMutex);
+  // Only collect the symbols under the lock. The publish functions take it
+  // again, so holding it while publishing would block this thread for good.
+  std::vector<std::string> marketSymbols;
+  std::vector<std::string> orderBookSymbols;
+  {
+    std::lock_guard<std::mutex> lock(m_callbacksMutex);
+    for (const auto& pair : m_marketUpdateCallbacks) {
+      marketSymbols.push_back(pair.first);
+    }
+    for (const auto& pair : m_orderBookUpdateCallbacks) {
+      orderBookSymbols.push_back(pair.first);
+    }
+  }
 
   // Generate market updates for all subscribed symbols
-  for (const auto& pair : m_marketUpdateCallbacks) {
-    const std::string& symbol = pair.first;
-
+  for (const auto& symbol : marketSymbols) {
     // Generate random price and volume
     double price =
         10000.0 * (1.0 + priceDist(rng)); // Base price around 10000.0
@@ -199,9 +209,7 @@ void SimulatedMarketDataFeed::generateSimulatedData() {
   }
 
   // Generate order book updates for all subscribed symbols
-  for (const auto& pair : m_orderBookUpdateCallbacks) {
-    const std::string& symbol = pair.first;
-
+  for (const auto& symbol : orderBookSymbols) {
     // Create order book update
     OrderBookUpdate update;
     update.symbol = symbol;

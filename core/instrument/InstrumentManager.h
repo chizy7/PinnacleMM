@@ -26,6 +26,7 @@ struct InstrumentConfig {
   double baseSpreadBps{10.0};
   double orderQuantity{0.01};
   double maxPosition{10.0};
+  exchange::SimulatorConfig simulator; // not used in live mode
 };
 
 /**

@@ -2,6 +2,7 @@
 
 #include "../../core/orderbook/OrderBook.h"
 #include "MarketDataFeed.h"
+#include "SimulatorConfig.h"
 
 #include <atomic>
 #include <memory>
@@ -62,7 +63,25 @@ public:
   void setMarketDataFeed(std::shared_ptr<MarketDataFeed> marketDataFeed);
 
   /**
+   * @brief Apply a configuration, replacing the market participants
+   *
+   * @param config Market parameters
+   * @return true if applied, false if the simulator is running
+   * @throws std::runtime_error if a value is unusable
+   */
+  bool configure(const SimulatorConfig& config);
+
+  /**
+   * @brief Get the last simulated price
+   */
+  double getLastPrice() const {
+    return m_lastPrice.load(std::memory_order_relaxed);
+  }
+
+  /**
    * @brief Set the volatility of the simulated market
+   *
+   * Scales the random price steps. At 0.0 the price only follows the drift.
    *
    * @param volatility Volatility value (0.0-1.0, where 1.0 is high volatility)
    */
@@ -123,14 +142,18 @@ private:
   std::thread m_participantThread;
 
   // Market parameters
-  double m_volatility{0.2};
-  double m_drift{0.0};
-  double m_tickSize{0.01};
-  double m_lastPrice{10000.0}; // For BTC-USD
+  // Atomic because the simulator threads and the setters share them
+  std::atomic<double> m_volatility{0.2};
+  std::atomic<double> m_drift{0.0};
+  std::atomic<double> m_tickSize{0.01};
+  std::atomic<double> m_lastPrice{10000.0};
 
-  // Random number generation
-  std::mt19937 m_rng;
-  std::normal_distribution<double> m_priceDistribution;
+  // Random number generation: one generator per thread
+  std::mt19937 m_priceRng;       // main loop only
+  std::mt19937 m_participantRng; // guarded by m_participantsMutex
+  std::normal_distribution<double> m_priceDistribution; // main loop only
+
+  std::atomic<uint64_t> m_nextOrderNumber{0};
 
   // Market participants
   struct MarketParticipant {
@@ -149,15 +172,16 @@ private:
   void marketDataLoop();
   void participantLoop();
 
+  void seedOrderBook();
   void simulateMarketOrder(OrderSide side, double quantity);
   void simulateLimitOrder(OrderSide side, double price, double quantity);
   void simulateOrderCancellation();
   void updateMarketPrice();
 
-  double generateRandomPrice();
+  double generatePriceChange(double currentPrice);
   double roundToTickSize(double price) const;
 
-  // Generate random order ID
+  // Generate unique order ID
   std::string generateOrderId();
 };
 
