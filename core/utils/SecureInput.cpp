@@ -41,6 +41,14 @@ void SecureInput::clearSensitiveString(std::string& sensitive) {
   }
 }
 
+bool SecureInput::isInteractive() {
+#ifdef _WIN32
+  return true; // Passwords are always read from the console
+#else
+  return isatty(STDIN_FILENO) != 0;
+#endif
+}
+
 #ifdef _WIN32
 std::string SecureInput::readPasswordWindows(const std::string& /* prompt */) {
   std::string password;

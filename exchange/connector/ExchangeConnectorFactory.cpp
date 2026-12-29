@@ -38,44 +38,32 @@ bool ExchangeConnectorFactory::initialize(const std::string& configPath,
   // decrypt the store here and by saveApiCredentials(), which takes it as an
   // argument.
 
-  // Ensure config directory exists
-  if (!boost::filesystem::exists(configPath)) {
-    try {
-      boost::filesystem::create_directories(configPath);
-    } catch (const std::exception& e) {
-      std::cerr << "Failed to create config directory: " << e.what()
-                << std::endl;
-      return false;
-    }
-  }
-
   // Path to secure config file
   std::string secureConfigPath = configPath + "/secure_config.json";
 
-  // Load secure config if it exists
-  if (boost::filesystem::exists(secureConfigPath)) {
-    if (!m_secureConfig->loadFromFile(secureConfigPath, masterPassword)) {
-      std::cerr << "Failed to load secure config file" << std::endl;
-      return false;
-    }
+  // A store is only created by --setup-credentials. Creating one here would
+  // accept any password and then connect without the operator's credentials.
+  if (!boost::filesystem::exists(secureConfigPath)) {
+    std::cerr << "No credential store at " << secureConfigPath
+              << ". Run --setup-credentials first." << std::endl;
+    return false;
+  }
 
-    // Stores written by older versions have no integrity protection. Rewrite
-    // them in the authenticated format now, while the password is at hand.
-    if (m_secureConfig->isLegacyFormat()) {
-      if (m_secureConfig->saveToFile(secureConfigPath, masterPassword)) {
-        spdlog::info("Upgraded {} to the authenticated (AES-256-GCM) format",
-                     secureConfigPath);
-      } else {
-        spdlog::warn("Could not upgrade {} to the authenticated format; "
-                     "continuing with the existing file",
-                     secureConfigPath);
-      }
-    }
-  } else {
-    // Create new secure config
-    if (!m_secureConfig->saveToFile(secureConfigPath, masterPassword)) {
-      std::cerr << "Failed to create secure config file" << std::endl;
-      return false;
+  if (!m_secureConfig->loadFromFile(secureConfigPath, masterPassword)) {
+    std::cerr << "Failed to load secure config file" << std::endl;
+    return false;
+  }
+
+  // Stores written by older versions have no integrity protection. Rewrite
+  // them in the authenticated format now, while the password is at hand.
+  if (m_secureConfig->isLegacyFormat()) {
+    if (m_secureConfig->saveToFile(secureConfigPath, masterPassword)) {
+      spdlog::info("Upgraded {} to the authenticated (AES-256-GCM) format",
+                   secureConfigPath);
+    } else {
+      spdlog::warn("Could not upgrade {} to the authenticated format; "
+                   "continuing with the existing file",
+                   secureConfigPath);
     }
   }
 

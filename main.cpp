@@ -14,6 +14,7 @@
 #include "core/utils/JsonLogger.h"
 #include "core/utils/SecureInput.h"
 #include "core/utils/TimeUtils.h"
+#include "exchange/connector/CredentialStore.h"
 #include "exchange/connector/ExchangeConnectorFactory.h"
 #include "exchange/connector/SecureConfig.h"
 #include "exchange/simulator/ExchangeSimulator.h"
@@ -58,32 +59,34 @@ void signalHandler(int signal) {
   g_running.store(false);
 }
 
+// Path of the config directory (always the one of the project root)
+std::string projectConfigPath() {
+  boost::filesystem::path projectRoot = boost::filesystem::current_path();
+  // If we're in build directory, go up one level to project root
+  if (projectRoot.filename() == "build") {
+    projectRoot = projectRoot.parent_path();
+  }
+  return (projectRoot / "config").string();
+}
+
 // Credential setup function
 int setupCredentials() {
   std::cout << "=== PinnacleMM API Credential Setup ===" << std::endl;
   std::cout << std::endl;
 
-  // Get master password securely
-  std::string masterPassword = pinnacle::utils::SecureInput::readPassword(
-      "Enter master password (used to encrypt all API credentials): ");
-
-  if (masterPassword.empty()) {
-    std::cerr << "Error: Master password cannot be empty" << std::endl;
-    return 1;
-  }
-
-  // The master password is the only thing protecting the stored API keys
-  // against offline guessing if the file is copied, so require a strong one.
-  auto passwordCheck =
-      pinnacle::utils::InputValidator::validatePassword(masterPassword);
-  if (!passwordCheck.valid) {
-    std::cerr << "Error: " << passwordCheck.errorMessage << std::endl;
-    pinnacle::utils::SecureInput::clearSensitiveString(masterPassword);
-    return 1;
-  }
-
-  // Initialize secure config
+  // Open the existing store, or prepare a new one
+  const std::string configPath = projectConfigPath();
+  const std::string secureConfigPath = configPath + "/secure_config.json";
   pinnacle::utils::SecureConfig secureConfig;
+  std::string masterPassword;
+  std::string openError;
+  if (!pinnacle::utils::openCredentialStore(
+          secureConfigPath, pinnacle::utils::SecureInput::readPassword,
+          secureConfig, masterPassword, openError,
+          pinnacle::utils::SecureInput::isInteractive())) {
+    std::cerr << "Error: " << openError << std::endl;
+    return 1;
+  }
   pinnacle::utils::ApiCredentials apiCredentials(secureConfig);
 
   // Setup exchange credentials
@@ -94,8 +97,10 @@ int setupCredentials() {
     std::cout << std::endl;
     std::cout << "--- " << exchange << " Configuration ---" << std::endl;
 
+    const bool stored = apiCredentials.hasCredentials(exchange);
     std::string choice;
-    std::cout << "Configure " << exchange << " credentials? (y/n): ";
+    std::cout << (stored ? "Replace the stored " : "Configure ") << exchange
+              << " credentials? (y/n): ";
     std::getline(std::cin, choice);
 
     if (choice == "y" || choice == "Y" || choice == "yes" || choice == "Yes") {
@@ -146,6 +151,9 @@ int setupCredentials() {
       // Don't leave copies of the secrets in freed memory
       pinnacle::utils::SecureInput::clearSensitiveString(apiSecret);
       pinnacle::utils::SecureInput::clearSensitiveString(passphrase);
+    } else if (stored) {
+      std::cout << "Keeping the stored " << exchange << " credentials"
+                << std::endl;
     } else {
       std::cout << "Skipping " << exchange << " configuration" << std::endl;
     }
@@ -155,25 +163,18 @@ int setupCredentials() {
   std::cout << std::endl;
   std::cout << "Saving encrypted configuration..." << std::endl;
 
-  // Ensure config directory exists (always use project root config)
-  boost::filesystem::path projectRoot = boost::filesystem::current_path();
-  // If we're in build directory, go up one level to project root
-  if (projectRoot.filename() == "build") {
-    projectRoot = projectRoot.parent_path();
-  }
-  std::string configPath = (projectRoot / "config").string();
-
+  // Ensure config directory exists
   if (!boost::filesystem::exists(configPath)) {
     try {
       boost::filesystem::create_directories(configPath);
     } catch (const std::exception& e) {
       std::cerr << "Failed to create config directory: " << e.what()
                 << std::endl;
+      pinnacle::utils::SecureInput::clearSensitiveString(masterPassword);
       return 1;
     }
   }
 
-  std::string secureConfigPath = configPath + "/secure_config.json";
   bool saved = secureConfig.saveToFile(secureConfigPath, masterPassword);
   pinnacle::utils::SecureInput::clearSensitiveString(masterPassword);
   if (saved) {
@@ -843,18 +844,21 @@ int main(int argc, char* argv[]) {
     std::shared_ptr<pinnacle::exchange::ExchangeSimulator> simulator;
 
     if (mode == "live") {
+      // Without a store there is nothing to open, so don't ask for a password
+      const std::string configPath = projectConfigPath();
+      if (!pinnacle::utils::credentialStoreExists(configPath +
+                                                  "/secure_config.json")) {
+        spdlog::error("No credential store in {}. Run --setup-credentials "
+                      "before starting live mode.",
+                      configPath);
+        return 1;
+      }
+
       // Get master password for secure configuration
       std::string masterPassword =
           pinnacle::utils::SecureInput::readPassword("Enter master password: ");
 
-      // Initialize exchange connector factory (always use project root config)
-      boost::filesystem::path projectRoot = boost::filesystem::current_path();
-      // If we're in build directory, go up one level to project root
-      if (projectRoot.filename() == "build") {
-        projectRoot = projectRoot.parent_path();
-      }
-      std::string configPath = (projectRoot / "config").string();
-
+      // Initialize exchange connector factory
       auto& factory =
           pinnacle::exchange::ExchangeConnectorFactory::getInstance();
       bool factoryReady = factory.initialize(configPath, masterPassword);

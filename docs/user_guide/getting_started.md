@@ -90,7 +90,7 @@ scripts/run-native.sh --setup-credentials
 ```
 
 Follow the interactive prompts to:
-1. Set a master password (secure input with hidden characters, encrypts all API keys with AES-256-GCM + unique salt; must contain upper case, lower case, a digit and a special character)
+1. Set a master password, entered twice (secure input with hidden characters, encrypts all API keys with AES-256-GCM + unique salt; must contain upper case, lower case, a digit and a special character)
 2. Enter your Coinbase Pro API credentials (input validation prevents common attacks)
 3. Optionally configure other exchanges with comprehensive security validation
 
@@ -259,7 +259,8 @@ docker run -d --name pinnaclemm pinnaclemm --symbol ETH-USD --verbose
 
 ### Runtime Issues
 
-- **"Failed to load secure config"**: Run `scripts/run-native.sh --setup-credentials` first
+- **"No credential store"**: Run `scripts/run-native.sh --setup-credentials` first
+- **"Failed to load secure config"**: Check the master password
 - **"Authentication failure"**: Check your API credentials and master password
 - **"Key derivation failed"**: Your config file may be corrupted; delete and recreate credentials
 - **WebSocket connection issues**: Verify internet connection and exchange endpoints
