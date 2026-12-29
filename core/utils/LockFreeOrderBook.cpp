@@ -276,7 +276,7 @@ LockFreeOrderBook::LockFreeOrderBook(const std::string& symbol)
     : m_symbol(symbol) {}
 
 bool LockFreeOrderBook::addOrder(std::shared_ptr<Order> order) {
-  if (!order || order->getSymbol() != m_symbol) {
+  if (!order || order->getSymbol() != m_symbol || !order->isBookable()) {
     return false;
   }
 

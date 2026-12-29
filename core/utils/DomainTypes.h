@@ -21,9 +21,11 @@ private:
 public:
   /**
    * @brief Construct a new Factor from a double value
-   * @param v Value to be clamped to [0.0, 1.0] range
+   * @param v Value to be clamped to [0.0, 1.0] range. NaN becomes 0.0,
+   * because std::clamp would let it through
    */
-  explicit Factor(double v) : value(std::clamp(v, 0.0, 1.0)) {}
+  explicit Factor(double v)
+      : value(std::isnan(v) ? 0.0 : std::clamp(v, 0.0, 1.0)) {}
 
   /**
    * @brief Implicit conversion to double
@@ -72,9 +74,11 @@ private:
 public:
   /**
    * @brief Construct a new Percentage from a double value
-   * @param v Value to be clamped to [0.0, 100.0] range
+   * @param v Value to be clamped to [0.0, 100.0] range. NaN becomes 0.0,
+   * because std::clamp would let it through
    */
-  explicit Percentage(double v) : value(std::clamp(v, 0.0, 100.0)) {}
+  explicit Percentage(double v)
+      : value(std::isnan(v) ? 0.0 : std::clamp(v, 0.0, 100.0)) {}
 
   /**
    * @brief Implicit conversion to double

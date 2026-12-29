@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <string>
 
@@ -111,6 +112,17 @@ public:
   bool reject(uint64_t timestamp);
   bool expire(uint64_t timestamp);
 
+  // A price or quantity an order can trade at: finite and above zero
+  static bool isValidAmount(double value) {
+    return std::isfinite(value) && value > 0.0;
+  }
+
+  // Whether the order can rest in an order book: a usable price and quantity,
+  // and not already filled, canceled, rejected or expired
+  bool isBookable() const {
+    return isValidAmount(m_price) && isValidAmount(m_quantity) && isActive();
+  }
+
   // Utility methods
   bool isBuy() const { return m_side == OrderSide::BUY; }
   bool isSell() const { return m_side == OrderSide::SELL; }
@@ -122,18 +134,19 @@ public:
   bool operator>(const Order& other) const;
 
 private:
-  std::string m_orderId; // Unique order identifier
-  std::string m_symbol;  // Trading symbol (e.g., "BTC-USD")
-  OrderSide m_side;      // Buy or Sell
-  OrderType m_type;      // Order type
-  std::atomic<OrderStatus>
-      m_status;      // Current status (atomic for thread safety)
-  double m_price;    // Price level
-  double m_quantity; // Original quantity
-  std::atomic<double>
-      m_filledQuantity; // Filled quantity (atomic for thread safety)
-  uint64_t m_timestamp; // Creation timestamp (nanoseconds)
-  std::atomic<uint64_t> m_lastUpdateTime; // Last update timestamp (nanoseconds)
+  std::string m_orderId;              // Unique order identifier
+  std::string m_symbol;               // Trading symbol (e.g., "BTC-USD")
+  OrderSide m_side{OrderSide::BUY};   // Buy or Sell
+  OrderType m_type{OrderType::LIMIT}; // Order type
+  std::atomic<OrderStatus> m_status{
+      OrderStatus::NEW};  // Current status (atomic for thread safety)
+  double m_price{0.0};    // Price level
+  double m_quantity{0.0}; // Original quantity
+  std::atomic<double> m_filledQuantity{
+      0.0};                // Filled quantity (atomic for thread safety)
+  uint64_t m_timestamp{0}; // Creation timestamp (nanoseconds)
+  std::atomic<uint64_t> m_lastUpdateTime{
+      0};                            // Last update timestamp (nanoseconds)
   std::atomic_flag m_transitionLock; // Serializes state transitions (not moved)
 
   // Update the last update time
