@@ -31,11 +31,15 @@ struct StrategyConfig {
   double maxOrderQuantity = 1.0;   // Maximum order quantity (valid: > 0,
                                    // minOrderQuantity <= maxOrderQuantity)
 
+  double tickSize = 0.0; // Price increment of the instrument. Bids are rounded
+                         // down and asks up to it (valid: >= 0, 0 = off)
+
   // Market making parameters
   double targetPosition = 0.0; // Target position (0 = neutral)
   double maxPosition = 10.0;   // Maximum absolute position
   pinnacle::utils::Factor inventorySkewFactor = pinnacle::utils::Factor(
-      0.5); // How much to skew quotes based on inventory
+      0.5); // How much to skew quotes based on inventory, as a share of half
+            // the spread at the position limit
   double priceLevelSpacing =
       0.1; // Spacing between price levels as percentage of base spread
   size_t maxLevels = 3; // Maximum number of price levels to quote

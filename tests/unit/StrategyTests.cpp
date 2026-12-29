@@ -3,10 +3,12 @@
 #include "../../core/utils/TimeUtils.h"
 #include "../../strategies/basic/BasicMarketMaker.h"
 #include "../../strategies/config/StrategyConfig.h"
+#include <cmath>
 #include <filesystem>
 #include <functional>
 #include <gtest/gtest.h>
 #include <memory>
+#include <set>
 
 using namespace pinnacle;
 using namespace pinnacle::strategy;
@@ -105,6 +107,129 @@ TEST_F(StrategyTestFixture, MarketDataResponse) {
   // Check strategy statistics
   std::string stats = strategy->getStatistics();
   ASSERT_FALSE(stats.empty());
+}
+
+// The quotes the strategy makes for one market data tick at the given position
+struct Quotes {
+  std::shared_ptr<Order> bid;
+  std::shared_ptr<Order> ask;
+};
+
+static Quotes quotesAt(const StrategyConfig& config, double position,
+                       double bid = 9999.0, double ask = 10001.0) {
+  BasicMarketMaker maker(config.symbol, config);
+  if (position != 0.0) {
+    maker.onBacktestFill(position > 0.0 ? OrderSide::BUY : OrderSide::SELL,
+                         10000.0, std::abs(position), 1);
+  }
+  analytics::MarketDataPoint data;
+  data.timestamp = 1;
+  data.bid = bid;
+  data.ask = ask;
+  maker.updateMarketData(data);
+  Quotes quotes;
+  for (const auto& order : maker.getPendingOrders()) {
+    (order->isBuy() ? quotes.bid : quotes.ask) = order;
+  }
+  return quotes;
+}
+
+TEST_F(StrategyTestFixture, NoQuoteThatWouldPassThePositionLimit) {
+  config.maxPosition = 1.0;
+  config.orderQuantity = 0.5;
+  config.minOrderQuantity = 0.1;
+
+  for (double position : {1.0, 1.5}) { // at and past the limit
+    Quotes quotes = quotesAt(config, position);
+    EXPECT_FALSE(quotes.bid) << position;
+    ASSERT_TRUE(quotes.ask) << position;
+    EXPECT_DOUBLE_EQ(quotes.ask->getQuantity(), 0.5);
+
+    quotes = quotesAt(config, -position);
+    EXPECT_FALSE(quotes.ask) << -position;
+    ASSERT_TRUE(quotes.bid) << -position;
+    EXPECT_DOUBLE_EQ(quotes.bid->getQuantity(), 0.5);
+  }
+
+  // Less than the smallest order is left
+  EXPECT_FALSE(quotesAt(config, 0.95).bid);
+  // Halfway the quantity is reduced, as before
+  Quotes halfway = quotesAt(config, 0.5);
+  ASSERT_TRUE(halfway.bid);
+  EXPECT_DOUBLE_EQ(halfway.bid->getQuantity(), 0.25);
+  // The minimum quantity still fits
+  Quotes nearLimit = quotesAt(config, 0.88);
+  ASSERT_TRUE(nearLimit.bid);
+  EXPECT_DOUBLE_EQ(nearLimit.bid->getQuantity(), 0.1);
+}
+
+TEST_F(StrategyTestFixture, SkewScalesWithTheSpreadAroundTheTarget) {
+  config.maxPosition = 1.0;
+  config.minOrderQuantity = 0.001;
+  config.targetPosition = 0.5;
+  config.inventorySkewFactor = utils::Factor(0.5);
+
+  // 10 bps of 10000 is a spread of 10
+  Quotes onTarget = quotesAt(config, 0.5);
+  ASSERT_TRUE(onTarget.bid && onTarget.ask);
+  EXPECT_NEAR(onTarget.bid->getPrice(), 9995.0, 1e-9);
+  EXPECT_NEAR(onTarget.ask->getPrice(), 10005.0, 1e-9);
+
+  // 0.4 above the target: 0.5 * 0.4 * half the spread
+  Quotes above = quotesAt(config, 0.9);
+  ASSERT_TRUE(above.bid && above.ask);
+  EXPECT_NEAR(above.bid->getPrice(), 9994.0, 1e-9);
+  EXPECT_NEAR(above.ask->getPrice(), 10004.0, 1e-9);
+
+  // Below the target both quotes move up to buy
+  Quotes below = quotesAt(config, 0.0);
+  ASSERT_TRUE(below.bid && below.ask);
+  EXPECT_NEAR(below.bid->getPrice(), 9996.25, 1e-9);
+  EXPECT_NEAR(below.ask->getPrice(), 10006.25, 1e-9);
+
+  // A full skew far from the target never crosses the mid price
+  config.inventorySkewFactor = utils::Factor(1.0);
+  Quotes extreme = quotesAt(config, 5.0);
+  ASSERT_TRUE(extreme.ask);
+  EXPECT_NEAR(extreme.ask->getPrice(), 10000.0, 1e-9);
+}
+
+TEST_F(StrategyTestFixture, QuotesAreRoundedToTheTick) {
+  config.tickSize = 0.5;
+  // Mid 10000.1, spread 10.0001: unrounded 9995.09995 and 10005.10005
+  Quotes quotes = quotesAt(config, 0.0, 9999.1, 10001.1);
+  ASSERT_TRUE(quotes.bid && quotes.ask);
+  EXPECT_DOUBLE_EQ(quotes.bid->getPrice(), 9995.0);
+  EXPECT_DOUBLE_EQ(quotes.ask->getPrice(), 10005.5);
+
+  // A price that is on a tick stays there
+  config.tickSize = 0.1;
+  quotes = quotesAt(config, 0.0);
+  ASSERT_TRUE(quotes.bid && quotes.ask);
+  EXPECT_NEAR(quotes.bid->getPrice(), 9995.0, 1e-6);
+  EXPECT_NEAR(quotes.ask->getPrice(), 10005.0, 1e-6);
+
+  std::string errorReason;
+  EXPECT_TRUE(config.validate(errorReason));
+  config.tickSize = -0.1;
+  EXPECT_FALSE(config.validate(errorReason));
+}
+
+TEST_F(StrategyTestFixture, OrderIdsAreUniqueForOneTimestamp) {
+  BasicMarketMaker maker(config.symbol, config);
+  analytics::MarketDataPoint data;
+  data.timestamp = 1;
+  data.bid = 9999.0;
+  data.ask = 10001.0;
+  std::set<std::string> ids;
+  for (int i = 0; i < 3; ++i) {
+    maker.updateMarketData(data);
+    for (const auto& order : maker.getPendingOrders()) {
+      EXPECT_TRUE(ids.insert(order->getOrderId()).second)
+          << order->getOrderId();
+    }
+  }
+  EXPECT_EQ(ids.size(), 6u);
 }
 
 // Canceled orders must be forgotten, or every quote cycle cancels every order

@@ -181,6 +181,7 @@ struct StrategyConfig {
     double orderQuantity = 0.01;        // Base order quantity
     double minOrderQuantity = 0.001;    // Minimum order quantity
     double maxOrderQuantity = 1.0;      // Maximum order quantity
+    double tickSize = 0.0;              // Price increment for rounding quotes (0 = off)
 
     // Market making parameters
     double targetPosition = 0.0;        // Target position (0 = neutral)

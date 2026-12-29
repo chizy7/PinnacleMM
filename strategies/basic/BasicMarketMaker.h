@@ -289,6 +289,9 @@ private:
   double m_btLastMid{0.0};
   uint64_t m_btLastTimestamp{0};
 
+  // Makes order IDs unique within a nanosecond
+  std::atomic<uint64_t> m_nextOrderNumber{0};
+
   // Internal implementation methods
   void strategyMainLoop();
   void processEvents();
@@ -297,7 +300,9 @@ private:
   void placeOrder(OrderSide side, double price, double quantity);
   void updateStatistics();
   double calculateOrderQuantity(OrderSide side) const;
-  double calculateInventorySkewFactor() const;
+  double calculateInventorySkew(double spread) const;
+  double roundToTick(OrderSide side, double price) const;
+  std::string nextOrderId(const std::string& prefix, uint64_t timestamp);
   void generateBacktestQuotes();
 };
 

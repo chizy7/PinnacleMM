@@ -472,16 +472,16 @@ void BasicMarketMaker::updateQuotes() {
   double askPrice = midPrice + (targetSpread / 2.0);
 
   // Apply inventory skew
-  double skewFactor = calculateInventorySkewFactor();
-  bidPrice -= skewFactor * midPrice * 0.0001; // 1 bps adjustment per 0.01 skew
-  askPrice -= skewFactor * midPrice * 0.0001; // 1 bps adjustment per 0.01 skew
+  const double skew = calculateInventorySkew(targetSpread);
+  bidPrice = roundToTick(OrderSide::BUY, bidPrice - skew);
+  askPrice = roundToTick(OrderSide::SELL, askPrice - skew);
 
   // Calculate order quantities
   double bidQuantity = calculateOrderQuantity(OrderSide::BUY);
   double askQuantity = calculateOrderQuantity(OrderSide::SELL);
 
   // Place orders (ensure minimum sizes)
-  if (bidQuantity >= m_config.minOrderQuantity) {
+  if (bidPrice > 0.0 && bidQuantity >= m_config.minOrderQuantity) {
     placeOrder(OrderSide::BUY, bidPrice, bidQuantity);
   }
 
@@ -573,9 +573,8 @@ void BasicMarketMaker::placeOrder(OrderSide side, double price,
   }
 
   // Generate a unique order ID
-  std::string orderId = m_symbol + "-" +
-                        (side == OrderSide::BUY ? "BUY-" : "SELL-") +
-                        std::to_string(utils::TimeUtils::getCurrentNanos());
+  std::string orderId = nextOrderId(side == OrderSide::BUY ? "-BUY-" : "-SELL-",
+                                    utils::TimeUtils::getCurrentNanos());
 
   // Create the order
   auto order =
@@ -654,31 +653,68 @@ double BasicMarketMaker::calculateTargetSpread() const {
 }
 
 double BasicMarketMaker::calculateOrderQuantity(OrderSide side) const {
-  // Start with base quantity
-  double quantity = m_config.orderQuantity;
+  const double currentPosition = m_position.load(std::memory_order_relaxed);
 
-  // Adjust for inventory
-  double currentPosition = m_position.load(std::memory_order_relaxed);
-  double positionRatio = currentPosition / m_config.maxPosition;
+  // How much this side can still trade before the position limit is reached
+  const double room = (side == OrderSide::BUY)
+                          ? m_config.maxPosition - currentPosition
+                          : m_config.maxPosition + currentPosition;
+  if (!(room > 0.0)) {
+    return 0.0; // at the limit: do not quote this side
+  }
 
   // Reduce buy quantity when long, reduce sell quantity when short
-  if (side == OrderSide::BUY && positionRatio > 0) {
-    quantity *= (1.0 - positionRatio);
-  } else if (side == OrderSide::SELL && positionRatio < 0) {
-    quantity *= (1.0 + positionRatio);
+  double quantity = m_config.orderQuantity;
+  const bool increasesPosition =
+      (side == OrderSide::BUY) ? currentPosition > 0.0 : currentPosition < 0.0;
+  if (increasesPosition) {
+    quantity *= room / m_config.maxPosition;
   }
 
   // Ensure within min/max bounds
-  return std::max(m_config.minOrderQuantity,
-                  std::min(quantity, m_config.maxOrderQuantity));
+  quantity = std::max(m_config.minOrderQuantity,
+                      std::min(quantity, m_config.maxOrderQuantity));
+
+  // Less than the smallest order is left: a fill would pass the limit
+  const double tolerance = Order::quantityTolerance(quantity);
+  if (room < m_config.minOrderQuantity - tolerance) {
+    return 0.0;
+  }
+  return room < quantity - tolerance ? room : quantity;
 }
 
-double BasicMarketMaker::calculateInventorySkewFactor() const {
-  double currentPosition = m_position.load(std::memory_order_relaxed);
-  double positionRatio = currentPosition / m_config.maxPosition;
+double BasicMarketMaker::calculateInventorySkew(double spread) const {
+  if (!(m_config.maxPosition > 0.0)) {
+    return 0.0;
+  }
+  const double excess =
+      m_position.load(std::memory_order_relaxed) - m_config.targetPosition;
+  const double ratio = std::clamp(excess / m_config.maxPosition, -1.0, 1.0);
 
-  // Apply inventory skew factor (0-1)
-  return m_config.inventorySkewFactor * positionRatio;
+  // Both quotes move down when the position is above the target and up when it
+  // is below. At most they move by half the spread, so that neither quote
+  // crosses the mid price.
+  return m_config.inventorySkewFactor.getValue() * ratio * spread / 2.0;
+}
+
+double BasicMarketMaker::roundToTick(OrderSide side, double price) const {
+  const double tick = m_config.tickSize;
+  if (!(tick > 0.0)) {
+    return price;
+  }
+  // Round away from the mid price so that the spread never gets narrower. The
+  // small offset keeps a price that is already on a tick where it is.
+  const double ticks = price / tick;
+  return (side == OrderSide::BUY ? std::floor(ticks + 1e-6)
+                                 : std::ceil(ticks - 1e-6)) *
+         tick;
+}
+
+std::string BasicMarketMaker::nextOrderId(const std::string& prefix,
+                                          uint64_t timestamp) {
+  return m_symbol + prefix + std::to_string(timestamp) + "-" +
+         std::to_string(
+             m_nextOrderNumber.fetch_add(1, std::memory_order_relaxed));
 }
 
 void BasicMarketMaker::setJsonLogger(
@@ -710,16 +746,13 @@ void BasicMarketMaker::generateBacktestQuotes() {
   const double maxSpread = m_config.maxSpreadBps * 0.0001 * mid;
   targetSpread = std::max(minSpread, std::min(targetSpread, maxSpread));
 
-  // Inventory skew: skew both sides away from an over-long/short position.
-  const double position = m_position.load(std::memory_order_relaxed);
-  const double positionRatio =
-      (m_config.maxPosition > 0.0) ? (position / m_config.maxPosition) : 0.0;
-  const double skewFactor =
-      static_cast<double>(m_config.inventorySkewFactor) * positionRatio;
-  const double skewAdjust = skewFactor * mid * 0.0001;
+  // Inventory skew: move both quotes against a position off its target.
+  const double skew = calculateInventorySkew(targetSpread);
 
-  const double bidPrice = mid - (targetSpread / 2.0) - skewAdjust;
-  const double askPrice = mid + (targetSpread / 2.0) - skewAdjust;
+  const double bidPrice =
+      roundToTick(OrderSide::BUY, mid - (targetSpread / 2.0) - skew);
+  const double askPrice =
+      roundToTick(OrderSide::SELL, mid + (targetSpread / 2.0) - skew);
 
   const double bidQty = calculateOrderQuantity(OrderSide::BUY);
   const double askQty = calculateOrderQuantity(OrderSide::SELL);
@@ -727,18 +760,14 @@ void BasicMarketMaker::generateBacktestQuotes() {
   std::lock_guard<std::mutex> lock(m_pendingOrdersMutex);
   m_pendingOrders.clear();
 
-  // Order IDs are unique per (symbol, side, timestamp). The stats counter is
-  // NOT read here — that would be a data race against m_statsMutex.
   if (bidPrice > 0.0 && bidQty >= m_config.minOrderQuantity) {
-    std::string orderId =
-        m_symbol + "-BT-BUY-" + std::to_string(m_btLastTimestamp);
+    std::string orderId = nextOrderId("-BT-BUY-", m_btLastTimestamp);
     m_pendingOrders.push_back(std::make_shared<Order>(
         orderId, m_symbol, OrderSide::BUY, OrderType::LIMIT, bidPrice, bidQty,
         m_btLastTimestamp));
   }
   if (askPrice > 0.0 && askQty >= m_config.minOrderQuantity) {
-    std::string orderId =
-        m_symbol + "-BT-SELL-" + std::to_string(m_btLastTimestamp);
+    std::string orderId = nextOrderId("-BT-SELL-", m_btLastTimestamp);
     m_pendingOrders.push_back(std::make_shared<Order>(
         orderId, m_symbol, OrderSide::SELL, OrderType::LIMIT, askPrice, askQty,
         m_btLastTimestamp));

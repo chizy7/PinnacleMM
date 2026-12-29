@@ -1,5 +1,6 @@
 #include "StrategyConfig.h"
 
+#include <cmath>
 #include <fstream>
 #include <iomanip>
 #include <nlohmann/json.hpp>
@@ -64,6 +65,12 @@ bool StrategyConfig::validate(std::string& errorReason) const {
     errorReason = "orderQuantity (" + std::to_string(orderQuantity) +
                   ") must be <= maxOrderQuantity (" +
                   std::to_string(maxOrderQuantity) + ")";
+    return false;
+  }
+
+  if (!std::isfinite(tickSize) || tickSize < 0) {
+    errorReason =
+        "tickSize must be 0 or greater, got " + std::to_string(tickSize);
     return false;
   }
 
@@ -175,6 +182,8 @@ bool StrategyConfig::loadFromFile(const std::string& filename) {
       minOrderQuantity = j["minOrderQuantity"];
     if (j.contains("maxOrderQuantity"))
       maxOrderQuantity = j["maxOrderQuantity"];
+    if (j.contains("tickSize"))
+      tickSize = j["tickSize"];
 
     // Load market making parameters
     if (j.contains("targetPosition"))
@@ -263,6 +272,7 @@ bool StrategyConfig::saveToFile(const std::string& filename) const {
     j["orderQuantity"] = orderQuantity;
     j["minOrderQuantity"] = minOrderQuantity;
     j["maxOrderQuantity"] = maxOrderQuantity;
+    j["tickSize"] = tickSize;
 
     // Save market making parameters
     j["targetPosition"] = targetPosition;
