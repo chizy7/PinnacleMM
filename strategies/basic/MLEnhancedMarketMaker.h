@@ -340,8 +340,14 @@ public:
 protected:
   /**
    * @brief Enhanced spread calculation using ML
+   *
+   * The result is always within [minSpreadBps, maxSpreadBps], whichever
+   * adjustments apply.
    */
   double calculateTargetSpread() const override;
+
+  // Add an event to the order flow analysis
+  void recordFlowEvent(const pinnacle::analytics::OrderFlowEvent& event);
 
 private:
   MLConfig m_mlConfig;
@@ -414,13 +420,13 @@ private:
   ml::MarketFeatures extractMarketFeatures() const;
   ml::MarketFeatures extractFlowEnhancedFeatures() const;
   double calculateHeuristicSpread() const;
+  double calculateAdjustedSpread() const; // before the min/max bounds
   double calculateFlowEnhancedSpread() const;
   double calculateImpactAwareSpread() const;
   bool shouldUseMLPrediction(const ml::SpreadPrediction& prediction) const;
   void updateMLWithOutcome(double actualSpread, double pnl, double fillRate);
   void generatePerformanceReport();
   void collectMarketData();
-  void recordFlowEvent(const pinnacle::analytics::OrderFlowEvent& event);
   void recordImpactEvent(const pinnacle::analytics::MarketImpactEvent& event);
 
   // Risk management for ML predictions

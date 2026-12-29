@@ -313,20 +313,30 @@ double OrderBookAnalyzer::calculateFlowVelocity(OrderSide side) const {
     return 0.0;
   }
 
-  const auto& latest = m_velocityHistory.back();
-  const auto& previous = m_velocityHistory[m_velocityHistory.size() - 2];
-
-  double volumeChange = (side == OrderSide::BUY)
-                            ? (latest.bidVolume - previous.bidVolume)
-                            : (latest.askVolume - previous.askVolume);
-
-  uint64_t timeDiff = latest.timestamp - previous.timestamp;
-
-  if (timeDiff == 0) {
+  // Net change over the analysis window. Dividing by the time between two
+  // updates instead would turn a small change within a few microseconds into a
+  // huge rate.
+  const uint64_t currentTime = getCurrentTimestamp();
+  const uint64_t windowNanos = m_windowSizeMs * 1000000;
+  if (windowNanos == 0) {
     return 0.0;
   }
 
-  return volumeChange * 1000000000.0 / timeDiff; // Volume change per second
+  // The state at the start of the window is the last update before it
+  auto start = m_velocityHistory.begin();
+  for (auto next = std::next(start);
+       next != m_velocityHistory.end() &&
+       next->timestamp + windowNanos <= currentTime;
+       ++next) {
+    start = next;
+  }
+
+  const auto& latest = m_velocityHistory.back();
+  double volumeChange = (side == OrderSide::BUY)
+                            ? (latest.bidVolume - start->bidVolume)
+                            : (latest.askVolume - start->askVolume);
+
+  return volumeChange * 1000000000.0 / windowNanos; // Volume change per second
 }
 
 double OrderBookAnalyzer::calculateAdverseSelectionRatio() const {
@@ -462,8 +472,14 @@ void OrderBookAnalyzer::updateFlowVelocity() {
 
   m_velocityHistory.push_back({bidVolume, askVolume, currentTime});
 
-  // Keep only recent data (last 10 updates)
-  if (m_velocityHistory.size() > 10) {
+  // Keep the analysis window and the last update before it, which is where the
+  // window starts from
+  const uint64_t windowNanos = m_windowSizeMs * 1000000;
+  while (m_velocityHistory.size() > 2 &&
+         m_velocityHistory[1].timestamp + windowNanos <= currentTime) {
+    m_velocityHistory.pop_front();
+  }
+  if (m_velocityHistory.size() > m_maxEvents) {
     m_velocityHistory.pop_front();
   }
 }
@@ -532,9 +548,15 @@ double OrderBookAnalyzer::calculateFlowBasedSpreadAdjustment(
   // Increase spread during high adverse selection
   adjustment += currentMetrics.adverseSelectionRatio * 0.3;
 
-  // Decrease spread during high liquidity
-  double liquidityScore = calculateLiquidityScore(currentMetrics);
-  adjustment *= (2.0 - liquidityScore); // Range [1.0, 2.0]
+  // Increase spread during low liquidity. Without any recorded order flow the
+  // score says nothing about liquidity, so it must not widen the spread.
+  const bool hasOrderFlow =
+      currentMetrics.bidOrderRate > 0.0 || currentMetrics.askOrderRate > 0.0 ||
+      currentMetrics.bidCancelRate > 0.0 || currentMetrics.askCancelRate > 0.0;
+  if (hasOrderFlow) {
+    double liquidityScore = calculateLiquidityScore(currentMetrics);
+    adjustment *= (2.0 - liquidityScore); // Range [1.0, 2.0]
+  }
 
   // Clamp adjustment to reasonable bounds
   return std::max(0.5, std::min(3.0, adjustment));

@@ -131,6 +131,57 @@ TEST_F(MLEnhancedMarketMakerTest, MLSpreadCalculationTest) {
   EXPECT_TRUE(marketMaker_->stop());
 }
 
+// Exposes the spread that the quotes are built from
+class SpreadProbe : public MLEnhancedMarketMaker {
+public:
+  using MLEnhancedMarketMaker::calculateTargetSpread;
+  using MLEnhancedMarketMaker::MLEnhancedMarketMaker;
+  using MLEnhancedMarketMaker::recordFlowEvent;
+};
+
+TEST_F(MLEnhancedMarketMakerTest, SpreadStaysWithinConfiguredBounds) {
+  strategyConfig_.maxSpreadBps = 12.0;
+  mlConfig_.enableFlowAnalysis = true;
+  mlConfig_.flowSpreadAdjustmentWeight = 1.0;
+  SpreadProbe probe("BTC-USD", strategyConfig_, mlConfig_);
+  ASSERT_TRUE(probe.initialize(orderBook_));
+  populateOrderBook();
+  ASSERT_TRUE(probe.start());
+
+  // One-sided flow of a few small orders asks for a much wider spread. The
+  // analyzer compares the events with this clock.
+  const uint64_t now =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::high_resolution_clock::now().time_since_epoch())
+          .count();
+  for (int i = 0; i < 20; ++i) {
+    probe.recordFlowEvent(pinnacle::analytics::OrderFlowEvent(
+        pinnacle::analytics::OrderFlowEvent::Type::ADD_ORDER, now,
+        "flow-" + std::to_string(i), OrderSide::BUY, 49990.0, 1.0, 1.0));
+  }
+
+  const double mid = orderBook_->getMidPrice();
+  EXPECT_NEAR(probe.calculateTargetSpread(), 12.0 * 0.0001 * mid, 1e-9);
+  EXPECT_TRUE(probe.stop());
+}
+
+TEST_F(MLEnhancedMarketMakerTest, NoFlowDataLeavesTheSpreadAlone) {
+  mlConfig_.enableFlowAnalysis = true;
+  populateOrderBook(); // before the analyzer watches the book
+  SpreadProbe probe("BTC-USD", strategyConfig_, mlConfig_);
+  ASSERT_TRUE(probe.initialize(orderBook_));
+
+  mlConfig_.enableFlowAnalysis = false;
+  SpreadProbe plain("BTC-USD", strategyConfig_, mlConfig_);
+  ASSERT_TRUE(plain.initialize(orderBook_));
+
+  const double base = 10.0 * 0.0001 * orderBook_->getMidPrice();
+  ASSERT_TRUE(probe.start());
+  EXPECT_NEAR(probe.calculateTargetSpread(), base, base * 0.01);
+  EXPECT_TRUE(probe.stop());
+  EXPECT_NEAR(plain.calculateTargetSpread(), base, 1e-9);
+}
+
 TEST_F(MLEnhancedMarketMakerTest, OnlineLearningTest) {
   EXPECT_TRUE(marketMaker_->initialize(orderBook_));
   populateOrderBook();

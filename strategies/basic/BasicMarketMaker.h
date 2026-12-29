@@ -194,6 +194,9 @@ protected:
   // Virtual methods that can be overridden
   virtual double calculateTargetSpread() const;
 
+  // Limit a spread (in price units) to [minSpreadBps, maxSpreadBps]
+  double clampSpread(double spread) const;
+
 private:
   // Strategy state
   std::atomic<bool> m_isRunning{false};
