@@ -343,6 +343,12 @@ bool MLEnhancedMarketMaker::isMLModelReady() const {
 }
 
 double MLEnhancedMarketMaker::calculateTargetSpread() const {
+  // Every adjustment multiplies the spread, so the bounds have to be applied
+  // to the final value and not only to the heuristic input
+  return clampSpread(calculateAdjustedSpread());
+}
+
+double MLEnhancedMarketMaker::calculateAdjustedSpread() const {
   // Calculate base heuristic spread
   double heuristicSpread = BasicMarketMaker::calculateTargetSpread();
 

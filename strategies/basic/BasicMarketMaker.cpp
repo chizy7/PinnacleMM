@@ -645,12 +645,15 @@ double BasicMarketMaker::calculateTargetSpread() const {
   // In a real system, we would calculate actual volatility
 
   // Ensure spread is within min/max bounds
-  double minSpread =
-      m_config.minSpreadBps * 0.0001 * m_orderBook->getMidPrice();
-  double maxSpread =
-      m_config.maxSpreadBps * 0.0001 * m_orderBook->getMidPrice();
+  return clampSpread(targetSpread);
+}
 
-  return std::max(minSpread, std::min(targetSpread, maxSpread));
+double BasicMarketMaker::clampSpread(double spread) const {
+  const double midPrice = m_orderBook->getMidPrice();
+  const double minSpread = m_config.minSpreadBps * 0.0001 * midPrice;
+  const double maxSpread = m_config.maxSpreadBps * 0.0001 * midPrice;
+
+  return std::max(minSpread, std::min(spread, maxSpread));
 }
 
 double BasicMarketMaker::calculateOrderQuantity(OrderSide side) const {

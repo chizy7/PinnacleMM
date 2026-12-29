@@ -193,6 +193,27 @@ TEST_F(OrderBookAnalyzerTest, FlowBasedSpreadAdjustmentTest) {
   EXPECT_LT(adjustment, 10.0); // Should be reasonable
 }
 
+TEST_F(OrderBookAnalyzerTest, SpreadAdjustmentIsNeutralWithoutFlowData) {
+  auto metrics = analyzer_->getCurrentMetrics();
+  EXPECT_DOUBLE_EQ(analyzer_->calculateFlowBasedSpreadAdjustment(10.0, metrics),
+                   1.0);
+  EXPECT_DOUBLE_EQ(analyzer_->calculateFlowBasedSpreadAdjustment(
+                       10.0, pinnacle::analytics::FlowMetrics{}),
+                   1.0);
+}
+
+TEST_F(OrderBookAnalyzerTest, FlowVelocityCoversTheWindow) {
+  // Two updates right after each other: 1 unit is added to the bids. Per the
+  // time between the updates that is millions of units per second.
+  addTestOrder("velocity-1", OrderSide::BUY, 49000.0, 1.0);
+  addTestOrder("velocity-2", OrderSide::BUY, 49001.0, 1.0);
+
+  auto metrics = analyzer_->getCurrentMetrics();
+  EXPECT_GT(metrics.bidFlowVelocity, 0.0);
+  EXPECT_LE(metrics.bidFlowVelocity, 10.0);
+  EXPECT_DOUBLE_EQ(metrics.askFlowVelocity, 0.0);
+}
+
 TEST_F(OrderBookAnalyzerTest, RegimeDetectionTest) {
   simulateOrderFlow();
 
