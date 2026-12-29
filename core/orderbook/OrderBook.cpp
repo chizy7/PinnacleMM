@@ -60,7 +60,7 @@ OrderBook::OrderBook(const std::string& symbol, bool enablePersistence)
 }
 
 bool OrderBook::addOrder(std::shared_ptr<Order> order) {
-  if (!order || order->getSymbol() != m_symbol) {
+  if (!order || order->getSymbol() != m_symbol || !order->isBookable()) {
     return false;
   }
 
@@ -1054,7 +1054,15 @@ void OrderBook::createCheckpoint() {
 // Helper methods for recovery (non-journaling versions of public methods)
 bool OrderBook::addOrderInternal(std::shared_ptr<Order> order) {
   // This is a duplicate of addOrder without the journaling
-  if (!order || order->getSymbol() != m_symbol) {
+  if (!order) {
+    return false;
+  }
+  if (order->getSymbol() != m_symbol || !order->isBookable()) {
+    // Journals written before this check can hold such orders
+    spdlog::warn("Recovery of {} skipped order {} (symbol {}, price {}, "
+                 "quantity {}): it cannot be booked",
+                 m_symbol, order->getOrderId(), order->getSymbol(),
+                 order->getPrice(), order->getQuantity());
     return false;
   }
 

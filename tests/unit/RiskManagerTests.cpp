@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <gtest/gtest.h>
+#include <limits>
 #include <string>
 
 using namespace pinnacle;
@@ -51,6 +52,31 @@ TEST_F(RiskManagerTest, CheckOrderApproved) {
 
   auto result = rm.checkOrder(OrderSide::BUY, 100.0, 1.0, "BTC-USD");
   EXPECT_EQ(result, RiskCheckResult::APPROVED);
+}
+
+TEST_F(RiskManagerTest, CheckOrderRejectsUnusableNumbers) {
+  auto& rm = RiskManager::getInstance();
+  rm.initialize(defaultLimits());
+
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  for (OrderSide side : {OrderSide::BUY, OrderSide::SELL}) {
+    for (double bad : {nan, inf, -inf, 0.0, -1.0}) {
+      EXPECT_EQ(rm.checkOrder(side, bad, 1.0, "BTC-USD"),
+                RiskCheckResult::REJECTED_INVALID_ORDER)
+          << "price " << bad;
+      EXPECT_EQ(rm.checkOrder(side, 100.0, bad, "BTC-USD"),
+                RiskCheckResult::REJECTED_INVALID_ORDER)
+          << "quantity " << bad;
+    }
+    for (double bad : {nan, inf, -1.0}) {
+      EXPECT_EQ(rm.checkOrder(side, 100.0, 1.0, "BTC-USD", bad),
+                RiskCheckResult::REJECTED_INVALID_ORDER)
+          << "resting quantity " << bad;
+    }
+    EXPECT_EQ(rm.checkOrder(side, 100.0, 1.0, "BTC-USD", 0.0),
+              RiskCheckResult::APPROVED);
+  }
 }
 
 TEST_F(RiskManagerTest, CheckOrderPositionLimit) {
@@ -181,6 +207,9 @@ TEST_F(RiskManagerTest, ResultToString) {
           .empty());
   EXPECT_FALSE(
       RiskManager::resultToString(RiskCheckResult::REJECTED_HALTED).empty());
+  EXPECT_EQ(
+      RiskManager::resultToString(RiskCheckResult::REJECTED_INVALID_ORDER),
+      "REJECTED_INVALID_ORDER");
 
   // Sanity: the strings should differ between distinct results
   EXPECT_NE(RiskManager::resultToString(RiskCheckResult::APPROVED),

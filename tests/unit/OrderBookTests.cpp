@@ -1,5 +1,6 @@
 #include "../../core/orderbook/OrderBook.h"
 #include "../../core/persistence/PersistenceManager.h"
+#include "../../core/utils/DomainTypes.h"
 #include "../../core/utils/TimeUtils.h"
 
 #include <atomic>
@@ -79,6 +80,52 @@ TEST_F(OrderBookTest, AddOrder) {
 }
 
 // Test canceling orders
+TEST_F(OrderBookTest, AddOrderRejectsUnusableOrders) {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  int id = 0;
+  auto makeOrder = [&id](OrderSide side, double price, double quantity) {
+    return std::make_shared<Order>("unusable-" + std::to_string(++id),
+                                   "BTC-USD", side, OrderType::LIMIT, price,
+                                   quantity, 1);
+  };
+
+  for (OrderSide side : {OrderSide::BUY, OrderSide::SELL}) {
+    for (double bad : {nan, inf, 0.0}) {
+      EXPECT_FALSE(orderBook->addOrder(makeOrder(side, bad, 1.0)))
+          << "price " << bad;
+      EXPECT_FALSE(orderBook->addOrder(makeOrder(side, 10000.0, bad)))
+          << "quantity " << bad;
+    }
+
+    auto canceled = makeOrder(side, 10000.0, 1.0);
+    ASSERT_TRUE(canceled->cancel(2));
+    EXPECT_FALSE(orderBook->addOrder(canceled));
+
+    auto filled = makeOrder(side, 10000.0, 1.0);
+    ASSERT_TRUE(filled->fill(1.0, 2));
+    EXPECT_FALSE(orderBook->addOrder(filled));
+
+    auto rejected = makeOrder(side, 10000.0, 1.0);
+    ASSERT_TRUE(rejected->reject(2));
+    EXPECT_FALSE(orderBook->addOrder(rejected));
+
+    auto expired = makeOrder(side, 10000.0, 1.0);
+    ASSERT_TRUE(expired->expire(2));
+    EXPECT_FALSE(orderBook->addOrder(expired));
+  }
+
+  // Nothing was left behind, not even an empty price level
+  EXPECT_EQ(orderBook->getOrderCount(), 0);
+  EXPECT_TRUE(orderBook->getBidLevels(5).empty());
+  EXPECT_TRUE(orderBook->getAskLevels(5).empty());
+
+  // A partially filled order is still active, for example after a restart
+  auto partial = makeOrder(OrderSide::BUY, 10000.0, 1.0);
+  ASSERT_TRUE(partial->fill(0.4, 2));
+  EXPECT_TRUE(orderBook->addOrder(partial));
+}
+
 TEST_F(OrderBookTest, CancelOrder) {
   auto buyOrder = createBuyOrder(10000.0, 1.0);
   auto sellOrder = createSellOrder(10100.0, 1.0);
@@ -494,6 +541,27 @@ TEST_F(OrderBookTest, UpdateCallbacks) {
 
 // A late or duplicate execution report for a terminal order must not
 // resurrect it: fill() is only valid from NEW / PARTIALLY_FILLED.
+TEST(OrderDefaults, DefaultOrderIsInitialised) {
+  Order order;
+  EXPECT_EQ(order.getSide(), OrderSide::BUY);
+  EXPECT_EQ(order.getType(), OrderType::LIMIT);
+  EXPECT_EQ(order.getStatus(), OrderStatus::NEW);
+  EXPECT_EQ(order.getPrice(), 0.0);
+  EXPECT_EQ(order.getQuantity(), 0.0);
+  EXPECT_EQ(order.getFilledQuantity(), 0.0);
+  EXPECT_EQ(order.getTimestamp(), 0u);
+  EXPECT_EQ(order.getLastUpdateTime(), 0u);
+  EXPECT_FALSE(order.isBookable());
+}
+
+TEST(DomainTypes, NaNIsClampedToTheMinimum) {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_EQ(utils::Factor(nan).getValue(), 0.0);
+  EXPECT_EQ(utils::Percentage(nan).getValue(), 0.0);
+  EXPECT_EQ(utils::Factor(0.5).getValue(), 0.5);
+  EXPECT_EQ(utils::Percentage(250.0).getValue(), 100.0);
+}
+
 TEST(OrderTerminalFill, FillAfterCancelRejected) {
   Order order("fill-cancel-1", "BTC-USD", OrderSide::BUY, OrderType::LIMIT,
               10000.0, 1.0, utils::TimeUtils::getCurrentNanos());

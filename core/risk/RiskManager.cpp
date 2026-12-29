@@ -93,6 +93,16 @@ RiskCheckResult RiskManager::checkOrder(OrderSide side, double price,
     return RiskCheckResult::REJECTED_HALTED;
   }
 
+  // Price and quantity must be usable numbers. Every comparison with NaN is
+  // false, so a NaN would pass all the limits below, and a negative quantity
+  // would turn the projected position around.
+  if (!Order::isValidAmount(price) || !Order::isValidAmount(quantity) ||
+      !std::isfinite(restingQuantity) ||
+      restingQuantity < -Order::quantityTolerance(quantity)) {
+    AUDIT_ORDER_ACTIVITY("system", "", "rejected_invalid_order", symbol, false);
+    return RiskCheckResult::REJECTED_INVALID_ORDER;
+  }
+
   // 2. Rate limit check
   uint64_t nowSec = utils::TimeUtils::getCurrentSeconds();
   uint64_t prevSec = m_currentSecond.load(std::memory_order_relaxed);
@@ -774,6 +784,8 @@ std::string RiskManager::resultToString(RiskCheckResult result) {
     return "REJECTED_VOLUME_LIMIT";
   case RiskCheckResult::REJECTED_HALTED:
     return "REJECTED_HALTED";
+  case RiskCheckResult::REJECTED_INVALID_ORDER:
+    return "REJECTED_INVALID_ORDER";
   default:
     return "UNKNOWN";
   }

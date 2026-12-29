@@ -59,6 +59,7 @@ flowchart TD
 | Check | Rejection Code | What It Validates |
 |---|---|---|
 | Trading halt | `REJECTED_HALTED` | `isHalted()` flag |
+| Valid order | `REJECTED_INVALID_ORDER` | Price and quantity are finite and above zero |
 | Rate limit | `REJECTED_RATE_LIMIT` | Orders per second vs `maxOrdersPerSecond` |
 | Order size | `REJECTED_ORDER_SIZE_LIMIT` | Quantity vs `maxOrderSize`, notional vs `maxOrderValue` |
 | Position limit | `REJECTED_POSITION_LIMIT` | Projected position vs `maxPositionSize` |

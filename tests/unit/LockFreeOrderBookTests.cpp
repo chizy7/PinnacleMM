@@ -204,6 +204,52 @@ TEST_F(LockFreeOrderBookTest, CalculateOrderBookImbalanceZeroDepth) {
 }
 
 // Test canceling orders
+TEST_F(LockFreeOrderBookTest, AddOrderRejectsUnusableOrders) {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  int id = 0;
+  auto makeOrder = [&id](OrderSide side, double price, double quantity) {
+    return std::make_shared<Order>("unusable-" + std::to_string(++id),
+                                   "BTC-USD", side, OrderType::LIMIT, price,
+                                   quantity, 1);
+  };
+
+  for (OrderSide side : {OrderSide::BUY, OrderSide::SELL}) {
+    for (double bad : {nan, inf, 0.0}) {
+      EXPECT_FALSE(orderBook->addOrder(makeOrder(side, bad, 1.0)))
+          << "price " << bad;
+      EXPECT_FALSE(orderBook->addOrder(makeOrder(side, 10000.0, bad)))
+          << "quantity " << bad;
+    }
+
+    auto canceled = makeOrder(side, 10000.0, 1.0);
+    ASSERT_TRUE(canceled->cancel(2));
+    EXPECT_FALSE(orderBook->addOrder(canceled));
+
+    auto filled = makeOrder(side, 10000.0, 1.0);
+    ASSERT_TRUE(filled->fill(1.0, 2));
+    EXPECT_FALSE(orderBook->addOrder(filled));
+
+    auto rejected = makeOrder(side, 10000.0, 1.0);
+    ASSERT_TRUE(rejected->reject(2));
+    EXPECT_FALSE(orderBook->addOrder(rejected));
+
+    auto expired = makeOrder(side, 10000.0, 1.0);
+    ASSERT_TRUE(expired->expire(2));
+    EXPECT_FALSE(orderBook->addOrder(expired));
+  }
+
+  // Nothing was left behind, not even an empty price level
+  EXPECT_EQ(orderBook->getOrderCount(), 0);
+  EXPECT_TRUE(orderBook->getBidLevels(5).empty());
+  EXPECT_TRUE(orderBook->getAskLevels(5).empty());
+
+  // A partially filled order is still active, for example after a restart
+  auto partial = makeOrder(OrderSide::BUY, 10000.0, 1.0);
+  ASSERT_TRUE(partial->fill(0.4, 2));
+  EXPECT_TRUE(orderBook->addOrder(partial));
+}
+
 TEST_F(LockFreeOrderBookTest, CancelOrder) {
   auto buyOrder = createBuyOrder(10000.0, 1.0);
   auto sellOrder = createSellOrder(10100.0, 1.0);
